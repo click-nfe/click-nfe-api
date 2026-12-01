@@ -229,6 +229,8 @@ class NfeContextResolver:
             for field in self.REQUIRED_DUIMP_FIELDS
             if resolved.get(field) in (None, "")
         ]
+        if len(str(resolved.get("clearance_location") or "").strip()) > 60:
+            missing.append("clearance_location")
         if not self._valid_country_code(supplier_country_code):
             missing.append("foreign_supplier.country_code")
         if not supplier_country_name:

@@ -756,6 +756,8 @@ def prepare_simplified_xmls(process_id: str):
         })
     config = process.simplified_config_snapshot
     try:
+        if supplier:
+            service.get_nfe_context(process, {"duimp_snapshot_id": snapshot.id, "overrides": {"foreign_supplier": supplier}}, persist=True)
         state = service.get_document_plan_state(process, snapshot.id)
         plan = state.get("plan") or service.create_document_plan(process, CreateNfeDocumentPlanSchema().load({"duimp_snapshot_id": snapshot.id, "additional_costs": costs}))
         if number is not None and len(plan["documents"]) != 1:
@@ -787,6 +789,9 @@ def prepare_simplified_xmls(process_id: str):
             "message": signature_error,
             "process_id": str(process.id), "all_valid": result["all_valid"], "results": result["results"], "signed_draft_ids": signed,
         })
+    except ValidationError as exc:
+        db.session.rollback()
+        return validation_error_response(exc)
     except (ValueError, NfeXsdConfigurationError) as exc:
         db.session.rollback()
         return jsonify({"status": "needs_review", "process_id": str(process.id), "message": str(exc)}), 200

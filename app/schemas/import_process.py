@@ -468,17 +468,17 @@ class NfeIssuerUpdateSchema(Schema):
 
 
 class NfeForeignSupplierAddressUpdateSchema(Schema):
-    street = fields.String(allow_none=True, validate=validate.Length(max=60))
+    street = fields.String(allow_none=True, validate=validate.Length(min=2, max=60))
     number = fields.String(allow_none=True, validate=validate.Length(max=60))
     complement = fields.String(allow_none=True, validate=validate.Length(max=60))
-    district = fields.String(allow_none=True, validate=validate.Length(max=60))
-    city_name = fields.String(allow_none=True, validate=validate.Length(max=60))
+    district = fields.String(allow_none=True, validate=validate.Length(min=2, max=60))
+    city_name = fields.String(allow_none=True, validate=validate.Length(min=2, max=60))
 
 
 class NfeForeignSupplierUpdateSchema(Schema):
     legal_name = fields.String(
         allow_none=True,
-        validate=validate.Length(min=1, max=60),
+        validate=validate.Length(min=2, max=60),
     )
     foreign_id = fields.String(allow_none=True, validate=validate.Length(max=20))
     country_code = fields.String(
@@ -490,7 +490,7 @@ class NfeForeignSupplierUpdateSchema(Schema):
     )
     country_name = fields.String(
         allow_none=True,
-        validate=validate.Length(min=1, max=60),
+        validate=validate.Length(min=2, max=60),
     )
     country_iso_alpha_2 = fields.String(
         allow_none=True,

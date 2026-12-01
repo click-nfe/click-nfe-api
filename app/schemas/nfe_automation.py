@@ -425,6 +425,9 @@ class ResolveNfeContextSchema(NfeContextQuerySchema):
     @validates_schema
     def validate_transport_mode_code(self, data, **kwargs):
         overrides = data.get("overrides") or {}
+        location = overrides.get("clearance_location")
+        if location is not None and (not isinstance(location, str) or len(location.strip()) > 60):
+            raise ValidationError({"overrides.clearance_location": ["Informe um local de desembaraço com até 60 caracteres."]})
         value = overrides.get("transport_mode_code")
         if value in (None, ""):
             return

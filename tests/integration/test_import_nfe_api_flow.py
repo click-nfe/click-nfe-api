@@ -1558,6 +1558,22 @@ def test_document_plan_groups_exporters_and_reconciles_shared_costs(api):
     assert snapshot_response.status_code == 201, snapshot_response.get_json()
     snapshot_id = snapshot_response.get_json()["id"]
 
+    context_url = f"/import-processes/{process_id}/nfe-context/resolve"
+    def review(changes):
+        return client.post(context_url, headers=headers, json={
+            "duimp_snapshot_id": snapshot_id, "refresh_external": False,
+            "overrides": {"exporters": changes},
+        })
+
+    invalid = review({"code:EXP-B": {"address.street": "á" * 61}})
+    assert invalid.status_code == 400
+    assert "exporters.code:EXP-B.address.street" in invalid.get_json()["messages"]
+    assert review({"code:missing": {"country_name": "CHINA"}}).status_code == 400
+    reviewed = review({"code:EXP-B": {"address.street": "Á" * 60}, "code:EXP-A": {"address.street": "Rua Alpha"}})
+    assert reviewed.status_code == 200, reviewed.get_json()
+    assert reviewed.get_json()["exporters"]["code:EXP-B"]["item_count"] == 1
+    assert reviewed.get_json()["exporters"]["code:EXP-A"]["item_count"] == 2
+
     classification = client.put(
         f"/import-processes/{process_id}/item-classifications",
         headers=headers,
@@ -1701,6 +1717,11 @@ def test_document_plan_groups_exporters_and_reconciles_shared_costs(api):
             assert "Id" not in root.find("{http://www.portalfiscal.inf.br/nfe}infNFe").attrib
             assert root.find(".//{http://www.portalfiscal.inf.br/nfe}nNF") is None
             assert root.find(".//{http://www.portalfiscal.inf.br/nfe}cProd") is not None
+            ns = {"nfe": "http://www.portalfiscal.inf.br/nfe"}
+            dest = root.find(".//nfe:dest", ns)
+            alpha = dest.findtext("nfe:xNome", namespaces=ns) == exporter_a["name"]
+            assert dest.findtext("nfe:enderDest/nfe:xLgr", namespaces=ns) == ("Rua Alpha" if alpha else "Á" * 60)
+            assert dest.findtext("nfe:enderDest/nfe:cPais", namespaces=ns) == ("1600" if alpha else "0230")
             if root.findtext(".//{http://www.portalfiscal.inf.br/nfe}cProd") == "A-REV":
                 ns = {"nfe": "http://www.portalfiscal.inf.br/nfe"}
                 item = next(
@@ -1724,6 +1745,12 @@ def test_document_plan_groups_exporters_and_reconciles_shared_costs(api):
         assert NfeNumberSequence.query.count() == 0
         assert all(db.session.get(NfeDraft, UUID(row["id"])).number is None for row in drafts)
 
+    # A revisão posterior oferece a correção sem modificar o rascunho nem o XML já gerado.
+    assert review({"code:EXP-B": {"address.street": "Nova rua Beta"}}).status_code == 200
+    beta = next(row for row in child_documents if row["exporter_code"] == "EXP-B")
+    detail = client.get(f"/nfe-drafts/{beta['draft']['id']}", headers=headers).get_json()
+    assert detail["reviewedRecipient"]["address"]["street"] == "Nova rua Beta"
+    assert detail["draft"]["fiscal_payload"]["recipient"]["address"]["street"] == "Á" * 60
     sequence = client.put(
         f"/clients/{importer_id}/nfe-number-sequences",
         headers=headers,
