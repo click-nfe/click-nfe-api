@@ -61,6 +61,7 @@ from app.services.fiscal_certificate_registry import FiscalCertificateRegistry
 from app.services.fiscal_reference import FiscalReferenceService
 from app.services.import_tax_calculator import ImportTaxCalculator
 from app.services.nfe_issuance_state import NfeIdempotency
+from app.services import exporter_context
 from app.services.nfe_context import NfeContextResolver
 from app.services.nfe_xml_builder import NfeXmlBuilder
 from app.services.simplified_issuance import draft_defaults, reconcile
@@ -1865,6 +1866,17 @@ class ImportNfeService:
             raise
 
         normalized = self.normalize_duimp_payload(raw_duimp)
+        previous = (self.snapshot_query_for_current_user()
+                    .filter_by(import_process_id=process.id, duimp_number=normalized["number"])
+                    .order_by(DuimpSnapshot.created_at.desc()).first())
+        if previous:
+            prior = (previous.normalized_payload or {}).get("exporter_contexts") or {}
+            groups = exporter_context.raw_groups(normalized)
+            normalized["carried_exporter_edits"] = {
+                key: block["overrides"] for key, block in prior.items()
+                if key in groups and key != "single:default" and block.get("overrides")
+            } or {key: edits for key, edits in ((previous.normalized_payload or {}).get("carried_exporter_edits") or {}).items()
+                  if key in groups and key != "single:default"}
         snapshot = self._create_duimp_snapshot(
             process=process,
             duimp_number=normalized["number"],
@@ -2038,6 +2050,21 @@ class ImportNfeService:
         )
         previous_snapshot_id = str(snapshot.id)
         preserved_overrides = self._operator_overrides_from_normalized(normalized)
+        previous_blocks = normalized.get("exporter_contexts") or {}
+        if "captured_supplier" in normalized:
+            normalized["foreign_supplier"] = deepcopy(normalized["captured_supplier"])
+            normalized["automation_field_sources"] = {
+                key: value for key, value in (normalized.get("automation_field_sources") or {}).items()
+                if not key.startswith("foreign_supplier.")
+            }
+        supplier_edits = {key: block["overrides"] for key, block in previous_blocks.items() if block.get("overrides")}
+        supplier_edits = self._merge_defaults(normalized.get("carried_exporter_edits"), supplier_edits)
+        legacy_key = exporter_context.identity(normalized.get("foreign_supplier") or {})
+        legacy_edits = preserved_overrides.pop("foreign_supplier", {})
+        if previous_blocks:
+            legacy_edits = {}
+        if legacy_edits:
+            supplier_edits[legacy_key] = legacy_edits
         refresh_state = {
             "requested": bool(payload.get("refresh_external")),
             "snapshot_changed": False,
@@ -2216,11 +2243,15 @@ class ImportNfeService:
                 "tabx_country_table",
                 self.DEFAULT_TABX_COUNTRY_TABLE,
             )
-            if country_table and country_iso:
+            primary_iso = country_iso
+            supplier_isos = [group["row"].get("country_iso_alpha_2") for group in exporter_context.raw_groups(normalized).values()]
+            for country_iso in dict.fromkeys([primary_iso, *supplier_isos]):
+                if not country_table or not country_iso:
+                    continue
                 iso_field = connection_config.get(
                     "tabx_country_iso_field", "SIGLA_ISO2"
                 )
-                external["country"] = self._read_external_context(
+                tabx_result = self._read_external_context(
                     process=process,
                     endpoint_name="tabx.country.get",
                     request_payload={"table": country_table, "iso": country_iso},
@@ -2236,10 +2267,12 @@ class ImportNfeService:
                         ],
                     ),
                 )
-                if external.get("country"):
+                if country_iso == primary_iso:
+                    external["country"] = tabx_result
+                if tabx_result:
                     cached_country = FiscalReferenceService.cache_country_from_tabx(
                         iso_alpha_2=str(country_iso),
-                        payload=external["country"],
+                        payload=tabx_result,
                         code_field=connection_config.get(
                             "tabx_country_code_field", "CODIGO"
                         ),
@@ -2250,7 +2283,7 @@ class ImportNfeService:
                     )
                     if not cached_country:
                         tabx_row = FiscalReferenceService._first_tabx_row(
-                            external["country"]
+                            tabx_result
                         )
                         tabx_name = FiscalReferenceService._tabx_value(
                             tabx_row or {},
@@ -2267,7 +2300,7 @@ class ImportNfeService:
                                     or date.today()
                                 ),
                             )
-                    if cached_country:
+                    if cached_country and country_iso == primary_iso:
                         external["cached_country"] = {
                             "code": cached_country.bacen_code,
                             "name": cached_country.name,
@@ -2321,6 +2354,8 @@ class ImportNfeService:
             connection_config=connection_config,
             overrides=effective_overrides,
         )
+        self._resolve_exporter_contexts(context, normalized, payload.get("overrides") or {},
+                                       supplier_edits, legacy_edits, refresh_state["snapshot_changed"])
         fiscal_profile = self.get_importer_fiscal_profile_or_none(process.importer_id)
         rule = None
         resolved_rules: list[ClientImportTaxRule] = []
@@ -2373,6 +2408,68 @@ class ImportNfeService:
             snapshot.normalized_payload = context["normalized"]
             db.session.flush()
         return context
+
+    def _resolve_exporter_contexts(self, context, normalized, incoming, supplier_edits, legacy_edits, snapshot_changed):
+        groups = exporter_context.raw_groups(normalized)
+        changes = incoming.get("exporters", {})
+        exporter_context.validate_changes(groups, changes)
+        scalar_edits = incoming.get("foreign_supplier")
+        if scalar_edits:
+            if len(groups) > 1:
+                raise ValueError("Informe os dados separadamente para cada exportador.")
+            legacy_changes = {next(iter(groups)): scalar_edits}
+            exporter_context.validate_changes(groups, legacy_changes)
+            supplier_edits = self._merge_defaults(supplier_edits, legacy_changes)
+        edits = self._merge_defaults(supplier_edits, changes)
+        primary = normalized.get("foreign_supplier") or {}
+        resolved_primary = context["normalized"].get("foreign_supplier") or {}
+        country_cache = {}
+
+        def country_for(row):
+            iso, code, name = (row.get(field) for field in ("country_iso_alpha_2", "country_code", "country_name"))
+            is_primary = exporter_context.identity(row) == exporter_context.identity(primary)
+            only_legacy_supplier = len(groups) == 1 and not primary.get("code") and not primary.get("codigo")
+            if (only_legacy_supplier or (is_primary and (iso or code or name))) and not (scalar_edits or legacy_edits):
+                return {**resolved_primary, "sources": {
+                    field: context["fields"].get("foreign_supplier." + field, {}).get("source") or "duimp"
+                    for field in ("country_name", "country_code")
+                }}
+            if not (iso or code or name):
+                return None
+            ref_key = (iso, code, name)
+            if ref_key not in country_cache:
+                country = FiscalReferenceService.find_country(
+                    iso_alpha_2=iso, bacen_code=code, name=name,
+                    active_on=self._date_value(normalized.get("registration_date")) or date.today(),
+                )
+                country_cache[ref_key] = {"country_name": country.name, "country_code": country.bacen_code,
+                                          "country_iso_alpha_2": country.iso_alpha_2} if country else {}
+            return country_cache[ref_key]
+
+        if snapshot_changed:
+            edits.pop("single:default", None)
+        blocks = exporter_context.resolve_groups(groups, edits, country_for)
+        context["exporters"] = blocks
+        resolved = context["normalized"]
+        resolved.pop("carried_exporter_edits", None)
+        resolved["captured_supplier"] = deepcopy(primary)
+        resolved["exporter_contexts"] = blocks
+        primary_key = exporter_context.identity(primary)
+        primary_block = blocks.get(primary_key) or (next(iter(blocks.values())) if len(blocks) == 1 else None)
+        if primary_block:
+            resolved["foreign_supplier"] = primary_block["supplier"]
+            context["suggested"]["foreign_supplier"] = primary_block["supplier"]
+            for field in ("name", "country_code", "country_name"):
+                path = "foreign_supplier." + field
+                source = primary_block["sources"].get(field)
+                context["fields"][path] = self.nfe_context_resolver._field(primary_block["supplier"].get(field), source)
+                if source:
+                    resolved["automation_field_sources"][path] = source
+        if len(blocks) > 1:
+            context["suggested"]["foreign_supplier"] = None
+        context["missing_fields"] = [path for path in context["missing_fields"] if not path.startswith("foreign_supplier.")]
+        for key, block in blocks.items():
+            context["missing_fields"].extend(f"exporters.{key}.{path}" for path in block["issues"])
 
     @staticmethod
     def _operator_overrides_from_normalized(
@@ -2846,10 +2943,11 @@ class ImportNfeService:
             process,
             payload.get("duimp_snapshot_id"),
         )
-        normalized = (
-            snapshot.normalized_payload
-            or self.normalize_duimp_payload(snapshot.raw_payload)
-        )
+        context = self.get_nfe_context(process, {"duimp_snapshot_id": snapshot.id}, persist=True)
+        normalized = context["normalized"]
+        for key, block in context["exporters"].items():
+            if block["issues"]:
+                raise ValueError(f"Revise o exportador {key} na etapa 3 antes de gerar o plano.")
         classification_state = self.get_item_classification_state(
             process,
             snapshot.id,
@@ -3139,91 +3237,17 @@ class ImportNfeService:
         item: dict[str, Any],
         duimp: dict[str, Any],
     ) -> tuple[str, str | None, dict[str, Any] | None]:
-        supplier = item.get("exporter")
-        supplier = supplier if isinstance(supplier, dict) else None
-        exporter_code = self._empty_to_none(
-            item.get("exporter_code")
-            or (supplier or {}).get("code")
-            or (supplier or {}).get("codigo")
-            or duimp.get("exporter_code")
-        )
-        suppliers = [
-            row
-            for row in (duimp.get("foreign_suppliers") or [])
-            if isinstance(row, dict)
-        ]
-        if supplier is None and exporter_code:
-            supplier = next(
-                (
-                    row
-                    for row in suppliers
-                    if self._empty_to_none(row.get("code") or row.get("codigo"))
-                    == exporter_code
-                ),
-                None,
-            )
-        if supplier is None and len(suppliers) == 1:
-            supplier = suppliers[0]
-        if supplier is None and isinstance(duimp.get("foreign_supplier"), dict):
-            supplier = duimp["foreign_supplier"]
-
-        # O contexto fiscal resolve o país BACEN depois da captura da DUIMP.
-        # Itens ainda carregam o exportador bruto: complete somente o mesmo
-        # exportador, para não atribuir o país de outra NF-e filha.
-        candidates = suppliers[:]
-        resolved_supplier = duimp.get("foreign_supplier")
-        if isinstance(resolved_supplier, dict):
-            candidates.append(resolved_supplier)
+        key = item.get("_planned_exporter_key") or exporter_context.item_identity(item, duimp)
+        reviewed = (duimp.get("exporter_contexts") or {}).get(key)
+        if reviewed:
+            return key, key[5:] if key.startswith("code:") else None, deepcopy(reviewed["supplier"])
+        supplier = deepcopy(item.get("exporter") or {})
+        candidates = [*(duimp.get("foreign_suppliers") or []), duimp.get("foreign_supplier") or {}]
         for candidate in candidates:
-            candidate_code = self._empty_to_none(
-                candidate.get("code") or candidate.get("codigo")
-            )
-            candidate_id = self._empty_to_none(
-                candidate.get("foreign_tax_id") or candidate.get("foreign_id")
-            )
-            candidate_name = self._empty_to_none(
-                candidate.get("name") or candidate.get("legal_name")
-            )
-            current = supplier or {}
-            current_id = self._empty_to_none(
-                current.get("foreign_tax_id") or current.get("foreign_id")
-            )
-            current_name = self._empty_to_none(
-                current.get("name") or current.get("legal_name")
-            )
-            if exporter_code and candidate_code:
-                matches = exporter_code == candidate_code
-            elif current_id and candidate_id:
-                matches = current_id == candidate_id
-            elif current_name and candidate_name:
-                matches = current_name.casefold() == candidate_name.casefold()
-            else:
-                matches = False
-            if matches:
-                supplier = self._merge_defaults(current, {
-                    key: value for key, value in candidate.items()
-                    if value not in (None, "") and current.get(key) in (None, "")
-                })
-
-        foreign_id = self._empty_to_none(
-            (supplier or {}).get("foreign_tax_id")
-            or (supplier or {}).get("foreign_id")
-            or (supplier or {}).get("tin")
-        )
-        name = self._empty_to_none(
-            (supplier or {}).get("name")
-            or (supplier or {}).get("legal_name")
-            or (supplier or {}).get("razaoSocial")
-        )
-        if exporter_code:
-            key = f"code:{exporter_code}"
-        elif foreign_id:
-            key = f"foreign_id:{foreign_id}"
-        elif name:
-            key = f"name:{name.upper()}"
-        else:
-            key = "single:default"
-        return key, exporter_code, supplier
+            if exporter_context.identity(candidate) == key:
+                supplier.update({field: value for field, value in candidate.items()
+                                 if value not in (None, "") and supplier.get(field) in (None, "")})
+        return key, key[5:] if key.startswith("code:") else None, supplier or None
 
     def _serialize_document_plan(
         self,
@@ -3380,13 +3404,27 @@ class ImportNfeService:
                 "created_at": self._iso(latest_draft.created_at),
                 "updated_at": self._iso(latest_draft.updated_at),
             }
+        snapshot_data = document.document_plan.duimp_snapshot.normalized_payload or {}
+        reviewed = (snapshot_data.get("exporter_contexts") or {}).get(document.exporter_key)
+        current_supplier = reviewed["supplier"] if reviewed else document.foreign_supplier
+        differs = False
+        if reviewed and latest_draft and not signed_xml and self._enum_value(latest_draft.status) not in {"signed", "transmitted", "authorized", "cancelled"}:
+            party = self.build_foreign_party_from_duimp({"foreign_supplier": current_supplier})
+            fiscal_payload = latest_draft.fiscal_payload or {}
+            recipient = fiscal_payload.get("recipient") or {}
+            differs = any((recipient.get("address") or {}).get(field) != party["address"].get(field)
+                          for field in (*exporter_context.ADDRESS, "country_name", "country_code", "country_iso_alpha_2"))
+            differs |= recipient.get("legal_name") != party["legal_name"]
+            if (fiscal_payload.get("document") or {}).get("foreign_id_mode") != "zero_placeholder":
+                differs |= recipient.get("foreign_id") != party["foreign_id"]
         return {
             "id": str(document.id),
             "ordinal": document.ordinal,
             "status": derived_status,
             "exporter_key": document.exporter_key,
             "exporter_code": document.exporter_code,
-            "foreign_supplier": document.foreign_supplier,
+            "foreign_supplier": current_supplier,
+            "draft_supplier_differs": differs,
             "operation_nature": document.operation_nature,
             "item_purposes": document.item_purposes or [],
             "mixed_import_purposes": document.mixed_import_purposes,
@@ -3430,6 +3468,9 @@ class ImportNfeService:
         )
         if plan is None:
             raise ValueError("Gere e revise o plano de notas antes dos rascunhos.")
+
+        if len(plan.documents) > 1 and payload.get("foreign_supplier"):
+            raise ValueError("Revise os fornecedores separadamente na etapa 3.")
 
         created = []
         reused = []
@@ -3607,6 +3648,7 @@ class ImportNfeService:
                 {
                     "exporter_code": planned_document.exporter_code,
                     "exporter": planned_document.foreign_supplier,
+                    "_planned_exporter_key": planned_document.exporter_key,
                 },
                 normalized,
             )
@@ -3935,11 +3977,20 @@ class ImportNfeService:
             key=lambda event: str(event.get("changed_at") or ""),
             reverse=True,
         )
+        suggestion = None
+        if draft.planned_document and draft.duimp_snapshot and not draft.deleted_at and self._enum_value(draft.status) not in {
+            "signed", "transmitted", "authorized", "cancelled",
+        } and not any(self._enum_value(xml.xml_type) == NfeXmlType.SIGNED.value for xml in xml_versions):
+            block = ((draft.duimp_snapshot.normalized_payload or {}).get("exporter_contexts") or {}).get(
+                draft.planned_document.exporter_key)
+            if block:
+                suggestion = self.build_foreign_party_from_duimp({"foreign_supplier": block["supplier"]})
         return {
             "draft": draft,
             "items": items,
             "xml_versions": xml_versions,
             "audit_trail": audit_trail,
+            "reviewed_recipient": suggestion,
         }
 
     def update_draft_metadata(

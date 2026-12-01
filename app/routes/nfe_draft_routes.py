@@ -179,6 +179,7 @@ def get_nfe_draft(draft_id: str):
                 detail["xml_versions"], many=True
             ),
             "auditTrail": detail["audit_trail"],
+            "reviewedRecipient": detail["reviewed_recipient"],
         }
     )
 
