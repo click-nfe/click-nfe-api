@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import re
 
-from brazilfiscalreport.danfe import Danfe
 from lxml import etree
+
+from .nfe_danfe_portrait import PortraitDanfe
 
 
 NAMESPACE = "http://www.portalfiscal.inf.br/nfe"
@@ -58,6 +59,6 @@ def render_authorized_danfe(
     if not inf.findall(N + "det") or inf.find(N + "total") is None:
         raise DanfeError("NF-e autorizada sem itens ou totais.")
     try:
-        return bytes(Danfe(xml=xml_content).output())
+        return bytes(PortraitDanfe(xml=xml_content).output())
     except (ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
         raise DanfeError("O leiaute não pôde ser gerado a partir do XML autorizado.") from exc
