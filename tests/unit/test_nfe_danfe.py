@@ -54,7 +54,7 @@ def test_danfe_contains_authorization_and_all_items_across_pages():
     lambda xml: xml.replace(f"<chNFe>{KEY}</chNFe>", "<chNFe>0</chNFe>"),
     lambda xml: xml.replace("<cStat>100</cStat>", "<cStat>110</cStat>"),
     lambda xml: xml.replace("<tpAmb>1</tpAmb>", "<tpAmb>2</tpAmb>"),
-    lambda xml: xml.replace("<tpImp>1</tpImp>", "<tpImp>2</tpImp>"),
+    lambda xml: xml.replace("<tpImp>1</tpImp>", "<tpImp>3</tpImp>"),
     lambda xml: xml.replace("<nfeProc", "<outro").replace("</nfeProc>", "</outro>"),
 ])
 def test_rejects_unauthorized_or_unsupported_xml(mutated):
