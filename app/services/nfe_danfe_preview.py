@@ -8,7 +8,7 @@ from io import BytesIO
 from brazilfiscalreport.danfe import DanfeConfig, FooterStamp
 from lxml import etree
 
-from .nfe_danfe_portrait import PortraitDanfe
+from .nfe_danfe_layout import RtcDanfe
 
 
 NAMESPACE = "http://www.portalfiscal.inf.br/nfe"
@@ -23,7 +23,7 @@ def _value(node, path: str) -> str:
     return (node.findtext(path) or "").strip() if node is not None else ""
 
 
-class _UnnumberedDanfe(PortraitDanfe):
+class _UnnumberedDanfe(RtcDanfe):
     """Keep the standard layout while suppressing the renderer's temporary key/number.
 
     BrazilFiscalReport requires both fields to lay out the page. They exist only
@@ -45,6 +45,9 @@ class _UnnumberedDanfe(PortraitDanfe):
     def multi_cell(self, *args, **kwargs):
         if kwargs.get("text") == self._grouped_key:
             kwargs["text"] = "CHAVE NÃO GERADA"
+        # The landscape receipt places the number and series in the same box.
+        elif kwargs.get("text") == f"NOTA FISCAL\n\nNº 0\n\nSÉRIE {self.serie_nf}":
+            kwargs["text"] = f"NOTA FISCAL\n\nSEM NÚMERO\n\nSÉRIE {self.serie_nf}"
         return super().multi_cell(*args, **kwargs)
 
     def image(self, name=None, *args, **kwargs):
@@ -82,7 +85,7 @@ def render_unnumbered_danfe_preview(xml_content: str) -> bytes:
         or any(ide.find(N + tag) is not None for tag in ("nNF", "cNF", "cDV"))
         or _value(ide, N + "mod") != "55"
         or _value(ide, N + "tpAmb") != "1"
-        or _value(ide, N + "tpImp") != "1"
+        or _value(ide, N + "tpImp") not in ("1", "2")
         or _value(ide, N + "tpEmis") != "1"
         or inf.find(N + "emit") is None
         or inf.find(N + "dest") is None
@@ -127,7 +130,7 @@ def render_danfe_preview(xml_content: str) -> bytes:
         or ide is None
         or _value(ide, N + "mod") != "55"
         or _value(ide, N + "tpAmb") != "1"
-        or _value(ide, N + "tpImp") != "1"
+        or _value(ide, N + "tpImp") not in ("1", "2")
         or _value(ide, N + "tpEmis") != "1"
         or inf.find(N + "emit") is None
         or inf.find(N + "dest") is None
@@ -140,6 +143,6 @@ def render_danfe_preview(xml_content: str) -> bytes:
     # An additional footer makes the non-transmitted state explicit in print.
     try:
         sanitized_xml = etree.tostring(root, encoding="utf-8")
-        return bytes(PortraitDanfe(xml=sanitized_xml, config=_preview_config()).output())
+        return bytes(RtcDanfe(xml=sanitized_xml, config=_preview_config()).output())
     except (ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
         raise DanfePreviewError("O leiaute da prévia não pôde ser gerado a partir do XML.") from exc

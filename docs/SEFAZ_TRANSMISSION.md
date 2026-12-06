@@ -20,7 +20,7 @@ NFE_SEFAZ_TRANSMISSION_ENABLED=false
 - `POST /nfe-drafts/{id}/sefaz/reconcile`: consulta recibo quando disponível e chave nos demais casos. Uma consulta `217` não autoriza novo envio automático.
 - Com o painel aberto por um administrador, um envio pendente dispara consultas de acompanhamento em intervalos crescentes, com limite. Fechar o painel interrompe as consultas; o estado persistido permite retomá-las ao abrir novamente. A consulta manual continua disponível.
 - `GET /nfe-drafts/{id}/sefaz/authorized-xml`: `nfeProc` com protocolo, apenas após autorização.
-- `GET /nfe-drafts/{id}/sefaz/danfe`: PDF do DANFE por NF-e filha autorizada, com chave e protocolo conferidos com o `nfeProc` persistido. Aceita modelo 55, retrato, produção e emissão normal; responde 400 antes da autorização ou para outro leiaute.
+- `GET /nfe-drafts/{id}/sefaz/danfe`: PDF do DANFE por NF-e filha autorizada, com chave e protocolo conferidos com o `nfeProc` persistido. Aceita modelo 55, retrato ou paisagem, produção e emissão normal; responde 400 antes da autorização ou para outro leiaute.
 
 O PDF da etapa de assinatura continua identificado como prévia sem valor fiscal. O DANFE após autorização é renderizado com BrazilFiscalReport 1.1.1 a partir do XML autorizado; as especificações do MOC 7.0, Anexo II, devem ser confrontadas com uma emissão representativa antes do uso operacional. Cancelamento, carta de correção, contingência, inutilização e recuperação de rejeições com uma nova versão fiscal continuam pendentes. O transporte não foi testado contra a SEFAZ real; testes automatizados usam respostas e conexão simuladas. A migration foi criada para revisão; não foi executada neste trabalho.
 
@@ -37,3 +37,13 @@ Para conferir uma emissão com IBS/CBS:
 - Mantenha o PDF junto ao XML usado na conferência. Os arquivos fiscais reais de clientes não integram os testes do repositório.
 
 Referência: [NT 2026.010 v1.00, itens 4.1–4.4 e modelo vertical](https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=ugn4MYF5PLg%3D). O suporte a impressão em paisagem e a validação do cálculo dos tributos a partir da DUIMP são entregas distintas.
+
+
+### DANFE em paisagem e casos tributários — checkpoint 2
+
+Na etapa 6, abra **Configurar nota → Dados gerais → Orientação do DANFE**. Retrato é o padrão, inclusive para rascunhos antigos. A escolha pertence à NF-e filha editada. A API aceita `document.print_type` igual a `"1"` (retrato) ou `"2"` (paisagem) e grava a escolha em `ide/tpImp`.
+
+- **Sem número:** salve no rascunho e baixe a prévia na etapa 7. O canhoto em paisagem diz “SEM NÚMERO”. Não há reserva de sequência.
+- **Com número:** após editar o rascunho, gere e valide a nova versão do XML na etapa 7. Cada PDF segue a orientação do seu próprio XML. As versões anteriores e as notas já assinadas ou autorizadas são preservadas.
+- **Conferência fiscal:** compare o IS do item (base, alíquota e valor) e o total `ISTot/vIS`. Para monofasia, confira os quatro campos de `IBSCBSTot/gMono`, distinguindo `vIBSMonoReten/vCBSMonoReten` de retenção anterior (`...Ret`). Para IBS UF, IBS Município e CBS, confira a alíquota efetiva do respectivo `gRed` quando presente, inclusive zero, ou a nominal quando não houver o grupo. O PDF não recalcula o tributo.
+- **Publicação:** disponibilize a API antes do seletor no front-end. Os testes usam documentos sintéticos, incluindo paginação e autorização simulada; a conferência com XMLs fiscais representativos continua necessária.

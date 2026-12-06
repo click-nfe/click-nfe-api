@@ -202,6 +202,7 @@ class FetchDuimpSchema(Schema):
 
 
 class NfeDocumentOptionsSchema(Schema):
+    print_type = fields.String(validate=validate.OneOf(["1", "2"]))
     product_code_source = fields.String(
         validate=validate.OneOf(["duimp", "part_number"]),
     )

@@ -6,7 +6,7 @@ import re
 
 from lxml import etree
 
-from .nfe_danfe_portrait import PortraitDanfe
+from .nfe_danfe_layout import RtcDanfe
 
 
 NAMESPACE = "http://www.portalfiscal.inf.br/nfe"
@@ -53,12 +53,12 @@ def render_authorized_danfe(
             or _value(prot, N + "tpAmb") != "1"
             or _value(ide, N + "tpAmb") != "1"):
         raise DanfeError("Autorização de produção inválida ou incompatível.")
-    if (_value(ide, N + "mod") != "55" or _value(ide, N + "tpImp") != "1"
+    if (_value(ide, N + "mod") != "55" or _value(ide, N + "tpImp") not in ("1", "2")
             or _value(ide, N + "tpEmis") != "1"):
-        raise DanfeError("Este DANFE atende apenas NF-e modelo 55, retrato e emissão normal.")
+        raise DanfeError("Este DANFE atende apenas NF-e modelo 55, em retrato ou paisagem e emissão normal.")
     if not inf.findall(N + "det") or inf.find(N + "total") is None:
         raise DanfeError("NF-e autorizada sem itens ou totais.")
     try:
-        return bytes(PortraitDanfe(xml=xml_content).output())
+        return bytes(RtcDanfe(xml=xml_content).output())
     except (ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
         raise DanfeError("O leiaute não pôde ser gerado a partir do XML autorizado.") from exc

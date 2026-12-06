@@ -1,4 +1,4 @@
-"""Portrait DANFE for both the authorized XML and its non-fiscal previews (NT 2026.010)."""
+"""A4 DANFE for both the authorized XML and its non-fiscal previews (NT 2026.010)."""
 
 from decimal import Decimal, InvalidOperation
 
@@ -79,7 +79,7 @@ def _product_row(product, detail):
     )
 
 
-class PortraitDanfe(Danfe):
+class RtcDanfe(Danfe):
     """Keep the engine's identity, watermark and paging; read fiscal values from the XML."""
 
     def _block(self, title, *rows):
@@ -116,7 +116,7 @@ class PortraitDanfe(Danfe):
         if mono is not None:
             rtc_rows.append(fields(mono, (
                 ("IBS MONOFÁSICO", "vIBSMono"), ("CBS MONOFÁSICA", "vCBSMono"),
-                ("IBS MONOFÁSICO RETIDO", "vIBSMonoReten"), ("CBS MONOFÁSICA RETIDA", "vCBSMonoReten"),
+                ("IBS MONOFÁSICO POR RETENÇÃO", "vIBSMonoReten"), ("CBS MONOFÁSICA POR RETENÇÃO", "vCBSMonoReten"),
             )))
         self._block("TOTAL DO IBS / CBS / IS", *rtc_rows)
         import_fields = [("IMPOSTO DE IMPORTAÇÃO (II)", "vII"), ("VALOR DO PIS", "vPIS"), ("VALOR DA COFINS", "vCOFINS")]
@@ -167,7 +167,7 @@ class PortraitDanfe(Danfe):
         DanfeBlock(pdf=self, description="DADOS DOS PRODUTOS / SERVIÇOS").render()
         x, y = self.get_x(), self.get_y()
         self.set_font(self.default_font, "", 7)
-        with self.table(width=self.edw, col_widths=(50, 12, 18, 17, 18, 30, 25, 30),
+        with self.table(width=self.edw, align="RIGHT", col_widths=(50, 12, 18, 17, 18, 30, 25, 30),
                         line_height=3, text_align=("LEFT", "CENTER", *("RIGHT",) * 6),
                         headings_style=FontFace(emphasis="BOLD", size_pt=6), v_align="TOP") as table:
             table.row((

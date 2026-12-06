@@ -7,6 +7,7 @@ from zipfile import ZipFile
 
 import jwt
 import pytest
+from pypdf import PdfReader
 
 from app import create_app
 from app.extensions import db
@@ -352,11 +353,13 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api):
     assert "xml_content" not in history[0]["xml_versions"][0]
     assert "fiscal_payload" not in history[0]
 
+    assert "<tpImp>1</tpImp>" in xml
     original_xml_version_id = xml_version_id
     edit_after_xml = client.patch(
         f"/nfe-drafts/{draft_id}",
         headers=headers,
         json={
+            "document": {"print_type": "2"},
             "issuer": {"state_registration": "123.456.789-0"},
             "foreign_supplier": {"foreign_id": None},
         },
@@ -399,6 +402,9 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api):
     xml_body = replacement_xml_response.get_json()
     xml_version_id = xml_body["id"]
     assert xml_body["version_number"] == 2
+    assert "<tpImp>2</tpImp>" in xml_body["xml_content"]
+    original = client.get(f"/nfe-drafts/{draft_id}/xml-versions/{original_xml_version_id}/download", headers=headers)
+    assert original.data == download_response.data
 
     replacement_xsd_response = client.post(
         (
@@ -614,7 +620,8 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api):
     danfe = client.get(f"/nfe-drafts/{draft_id}/sefaz/danfe", headers=headers)
     assert danfe.status_code == 200, danfe.get_json() if danfe.is_json else ""
     assert danfe.content_type == "application/pdf"
-    assert danfe.data.startswith(b"%PDF-")
+    page_box = PdfReader(BytesIO(danfe.data)).pages[0].mediabox
+    assert page_box.width > page_box.height
     assert f"DANFE-{key}.pdf" in danfe.headers["Content-Disposition"]
     assert danfe.headers["Cache-Control"] == "no-store"
 
@@ -1702,6 +1709,12 @@ def test_document_plan_groups_exporters_and_reconciles_shared_costs(api):
     assert len(drafts) == 2
     assert {draft["items_count"] for draft in drafts} == {1, 2}
 
+    invalid_orientation = client.patch(f"/nfe-drafts/{drafts[0]['id']}", headers=headers,
+                                       json={"document": {"print_type": "3"}})
+    assert invalid_orientation.status_code == 400
+    landscape = client.patch(f"/nfe-drafts/{drafts[0]['id']}", headers=headers,
+                             json={"document": {"print_type": "2"}})
+    assert landscape.status_code == 200, landscape.get_json()
     working_bundle = client.get(
         f"/import-processes/{process_id}/nfe-document-plan/xmls/unnumbered-download",
         headers=headers,
@@ -1710,9 +1723,11 @@ def test_document_plan_groups_exporters_and_reconciles_shared_costs(api):
     assert working_bundle.status_code == 200, working_bundle.get_json()
     with ZipFile(BytesIO(working_bundle.data)) as archive:
         assert len(archive.namelist()) == 2
+        orientations = []
         for filename in archive.namelist():
             xml = archive.read(filename).decode("utf-8")
             root = ET.fromstring(xml)
+            orientations.append(root.findtext(".//{http://www.portalfiscal.inf.br/nfe}tpImp"))
             assert "RASCUNHO-SEM-NUMERO" in filename
             assert "Id" not in root.find("{http://www.portalfiscal.inf.br/nfe}infNFe").attrib
             assert root.find(".//{http://www.portalfiscal.inf.br/nfe}nNF") is None
@@ -1732,12 +1747,14 @@ def test_document_plan_groups_exporters_and_reconciles_shared_costs(api):
                 assert item.find("nfe:vFrete", ns) is None
                 assert item.find("nfe:vSeg", ns) is None
                 assert root.findtext(".//nfe:ICMSTot/nfe:vFrete", namespaces=ns) == "0.00"
+        assert sorted(orientations) == ["1", "2"]
     single_working = client.get(f"/nfe-drafts/{drafts[0]['id']}/unnumbered-xml/download", headers=headers)
     assert single_working.status_code == 200
     assert b"SEM VALOR FISCAL" in single_working.data
     working_preview = client.get(f"/nfe-drafts/{drafts[0]['id']}/unnumbered-xml/danfe-preview", headers=headers)
     assert working_preview.status_code == 200, working_preview.get_json() if working_preview.is_json else None
-    assert working_preview.data.startswith(b"%PDF-")
+    page_box = PdfReader(BytesIO(working_preview.data)).pages[0].mediabox
+    assert page_box.width > page_box.height
     assert "SEM-NUMERO" in working_preview.headers["Content-Disposition"]
     with client.application.app_context():
         from app.models import NfeXmlVersion, NfeNumberSequence

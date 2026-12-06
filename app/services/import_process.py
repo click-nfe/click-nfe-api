@@ -5162,6 +5162,7 @@ class ImportNfeService:
                 "mixed_import_purposes": mixed_import_purposes,
                 "import_modality": duimp.get("import_modality"),
                 "currency": "BRL",
+                "print_type": document_options.get("print_type") or "1",
                 "product_code_source": document_options.get("product_code_source") or "duimp",
                 "foreign_id_mode": document_options.get("foreign_id_mode") or "source",
                 "include_international_costs_in_product": document_options.get(

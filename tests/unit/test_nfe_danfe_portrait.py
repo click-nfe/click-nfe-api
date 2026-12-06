@@ -30,7 +30,7 @@ def sample(*, items=1):
             .replace("</total>", TOTALS + "</total>"))
 
 
-def render(xml, mode):
+def render_pdf(xml, mode):
     if mode == "authorized":
         pdf = render_authorized_danfe(xml)
     else:
@@ -42,7 +42,11 @@ def render(xml, mode):
             ide.remove(ide.find(N + "nNF"))
         renderer = render_danfe_preview if mode == "numbered" else render_unnumbered_danfe_preview
         pdf = renderer(ET.tostring(nfe, encoding="unicode"))
-    return [p.extract_text() for p in PdfReader(BytesIO(pdf)).pages]
+    return pdf
+
+
+def render(xml, mode):
+    return [p.extract_text() for p in PdfReader(BytesIO(render_pdf(xml, mode))).pages]
 
 
 @pytest.mark.parametrize("mode", ["authorized", "numbered", "unnumbered"])
