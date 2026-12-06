@@ -25,3 +25,15 @@ NFE_SEFAZ_TRANSMISSION_ENABLED=false
 O PDF da etapa de assinatura continua identificado como prévia sem valor fiscal. O DANFE após autorização é renderizado com BrazilFiscalReport 1.1.1 a partir do XML autorizado; as especificações do MOC 7.0, Anexo II, devem ser confrontadas com uma emissão representativa antes do uso operacional. Cancelamento, carta de correção, contingência, inutilização e recuperação de rejeições com uma nova versão fiscal continuam pendentes. O transporte não foi testado contra a SEFAZ real; testes automatizados usam respostas e conexão simuladas. A migration foi criada para revisão; não foi executada neste trabalho.
 
 Referência fiscal: Portal Nacional da NF-e, Documentos > Manuais > MOC 7.0 > Anexo II — Manual de Especificações Técnicas do DANFE e Código de Barras (https://www.nfe.fazenda.gov.br/portal/listaConteudo.aspx?tipoConteudo=ndIjl+iEFdE%3D).
+
+### DANFE em retrato — NT 2026.010, checkpoint 1
+
+O DANFE autorizado e as prévias da NF-e modelo 55 usam o mesmo leiaute de itens e totais em retrato. Gere o PDF a partir do XML existente pelo download habitual; não é necessário gerar outro XML, reservar numeração ou retransmitir. Na etapa 7, o rascunho sem número continua sem chave, código de barras de autorização ou protocolo, e com a indicação de prévia em todas as páginas.
+
+Para conferir uma emissão com IBS/CBS:
+
+- Compare o CRT do emitente e, por item, o NCM, a classificação tributária, as bases, as alíquotas e os valores com o XML.
+- Confira o bloco de totais com `IBSCBSTot` e `ISTot`. Um valor explicitamente zerado aparece como zero; um valor ausente fica em branco. O total da nota exibido é `ICMSTot/vNF`; não se adicionam IBS/CBS novamente.
+- Mantenha o PDF junto ao XML usado na conferência. Os arquivos fiscais reais de clientes não integram os testes do repositório.
+
+Referência: [NT 2026.010 v1.00, itens 4.1–4.4 e modelo vertical](https://www.nfe.fazenda.gov.br/portal/exibirArquivo.aspx?conteudo=ugn4MYF5PLg%3D). O suporte a impressão em paisagem e a validação do cálculo dos tributos a partir da DUIMP são entregas distintas.
