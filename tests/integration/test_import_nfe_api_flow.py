@@ -208,7 +208,6 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api):
         json={
             "environment": "production",
             "series": "1",
-            "number": 14422,
             "import_purpose": "resale",
             "duimp_payload": {
                 "numero": "26BR0000000000-1",
@@ -270,12 +269,29 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api):
     assert draft_body["validation"]["valid"] is True
     draft_id = draft_body["draft"]["id"]
 
+    # The client already has a padded series and the next fiscal number is 9.
+    configured = client.put(f"/clients/{importer_id}/nfe-number-sequences", headers=headers, json={
+        "environment": "production", "model": "55", "series": "001", "initial_number": 9,
+    })
+    assert configured.get_json()["current_number"] == 8
+    assert draft_body["draft"]["number"] is None
+    url = f"/nfe-drafts/{draft_id}/number"
+    for number in [0, 8, 1000000000]:
+        assert client.put(url, headers=headers, json={"number": number, "series": "1"}).status_code == 400
+    saved = client.put(url, headers=headers, json={"number": 9, "series": "1"})
+    assert saved.status_code == 200 and saved.get_json()["number"] == 9
+    assert client.put(url, headers=headers, json={"number": 9, "series": "001"}).status_code == 200
+    assert client.put(url, headers=headers, json={"number": 10, "series": "1"}).status_code == 400
+    seqs = client.get(f"/clients/{importer_id}/nfe-number-sequences", headers=headers).get_json()
+    assert len(seqs) == 1 and seqs[0]["last_reserved_number"] == 9
+
     key_response = client.post(
         f"/nfe-drafts/{draft_id}/generate-access-key",
         headers=headers,
         json={},
     )
     assert key_response.status_code == 200, key_response.get_json()
+    assert key_response.get_json()["access_key"][22:34] == "001000000009"
     assert len(key_response.get_json()["access_key"]) == 44
 
     xml_response = client.post(
@@ -287,6 +303,7 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api):
     xml_body = xml_response.get_json()
     xml_version_id = xml_body["id"]
     xml = xml_body["xml_content"]
+    assert "<serie>1</serie>" in xml and "<nNF>9</nNF>" in xml
     assert "<nDI>26BR00000000001</nDI>" in xml
     assert "<UF>EX</UF>" in xml
     assert "<Signature" not in xml
@@ -2077,3 +2094,28 @@ def test_number_sequence_preserves_progress_and_rejects_regression(api):
     assert rejected.status_code == 409
     assert rejected.get_json()["error"] == "nfe_sequence_regression"
     assert rejected.get_json()["minimum_safe_number"] == 100
+
+
+def test_exact_number_is_bound_to_one_draft_and_fiscal_series(api):
+    client, headers, importer_id = api
+    process = client.post("/import-processes", headers=headers, json={
+        "importer_id": str(importer_id), "reference_code": "NUM-DUAS-FILHAS", "source": "manual",
+    })
+    assert process.status_code == 201, process.get_json()
+    with client.application.app_context():
+        owner = db.session.get(Client, UUID(str(importer_id))).organization_id
+        process_id = UUID(process.get_json()["id"])
+        drafts = [NfeDraft(organization_id=owner, import_process_id=process_id, importer_id=UUID(str(importer_id)),
+                    series="3", environment="production", fiscal_payload={"document":{"series":"3"}},
+                    created_at=datetime.utcnow(), updated_at=datetime.utcnow()) for _ in range(2)]
+        db.session.add_all(drafts)
+        db.session.commit()
+        first, second = [f"/nfe-drafts/{draft.id}/number" for draft in drafts]
+    def reserve(url, number, series):
+        return client.put(url, headers=headers, json={"number": number, "series": series})
+    assert reserve(first, 9, "001").get_json()["series"] == "1"
+    assert reserve(second, 9, "01").status_code == 400
+    assert reserve(first, 9, "3").status_code == 400
+    assert reserve(second, 10, "1").get_json()["number"] == 10
+    rows = client.get(f"/clients/{importer_id}/nfe-number-sequences", headers=headers).get_json()
+    assert [(s["series"],s["last_reserved_number"]) for s in rows] == [("1",10)]

@@ -1,4 +1,10 @@
 from datetime import datetime
+import re
+
+from sqlalchemy import func
+
+from app.models import Client, NfeDraft
+from app.models.nfe_issuance import NfeIssuance
 
 from app.extensions import db
 from app.models.import_process import (
@@ -21,91 +27,63 @@ class NfeNumberSequenceService:
     def __init__(self, current_user):
         self.current_user = current_user
 
-    def get_sequence_or_raise(
-        self,
-        *,
-        client_id,
-        environment: str,
-        model: str,
-        series: str,
-    ) -> NfeNumberSequence:
-        sequence = (
-            NfeNumberSequence.query
-            .filter(
-                NfeNumberSequence.organization_id == self.current_user.organization_id,
-                NfeNumberSequence.client_id == client_id,
-                NfeNumberSequence.environment == environment,
-                NfeNumberSequence.model == model,
-                NfeNumberSequence.series == series,
-                NfeNumberSequence.status == NfeNumberSequenceStatusEnum.ACTIVE.value,
-            )
-            .first()
+    @staticmethod
+    def series_aliases(series):
+        if not isinstance(series, str) or not re.fullmatch(r"[0-9]{1,3}", series):
+            raise ValueError("Informe uma série com 1 a 3 dígitos.")
+        value = str(int(series))
+        return {value, value.zfill(2), value.zfill(3)}
+
+    def _sequence(self, client_id, environment, model, series):
+        aliases = self.series_aliases(series)
+        # Lock an existing parent even on first use, before trying to insert a counter.
+        owner = self.current_user.organization_id
+        if not Client.query.filter_by(id=client_id, organization_id=owner).with_for_update().first():
+            raise ValueError("Importador não encontrado.")
+        rows = NfeNumberSequence.query.filter_by(
+            organization_id=owner, client_id=client_id, environment=environment, model=model,
+        ).filter(NfeNumberSequence.series.in_(aliases)).populate_existing().with_for_update().all()
+        if len(rows) > 1:
+            raise ValueError("Há mais de uma sequência para a mesma série fiscal. Concilie os contadores antes de reservar.")
+        return rows[0] if rows else None
+
+    def reserve_next_number(self, *, client_id, environment, model="55", series, requested=None):
+        if requested is not None and (type(requested) is not int or not 1 <= requested <= 999999999):
+            raise ValueError("Número dessa nota deve estar entre 1 e 999999999.")
+        sequence = self._sequence(client_id, environment, model, series)
+        owner = self.current_user.organization_id
+        aliases = self.series_aliases(series)
+        # Include archived drafts and issued documents (including legacy reservations).
+        used = max(
+            db.session.query(func.max(entity.number)).filter_by(
+                organization_id=owner, importer_id=client_id, environment=environment, model=model,
+            ).filter(entity.series.in_(aliases)).scalar() or 0
+            for entity in (NfeDraft, NfeIssuance)
         )
-
-        if not sequence:
-            raise ValueError(
-                "Sequência numérica da NF-e não configurada para este importador, "
-                "ambiente, modelo e série."
-            )
-
-        return sequence
-
-    def reserve_next_number(
-        self,
-        *,
-        client_id,
-        environment: str,
-        model: str = "55",
-        series: str,
-    ) -> int:
-        """
-        Reserva o próximo número da NF-e.
-
-        Importante:
-        use com db.session.begin_nested() ou dentro de uma transação.
-        Em PostgreSQL, o with_for_update() bloqueia a linha até o commit,
-        evitando duplicidade em chamadas simultâneas.
-        """
-
-        sequence = (
-            NfeNumberSequence.query
-            .filter(
-                NfeNumberSequence.organization_id == self.current_user.organization_id,
-                NfeNumberSequence.client_id == client_id,
-                NfeNumberSequence.environment == environment,
-                NfeNumberSequence.model == model,
-                NfeNumberSequence.series == series,
-                NfeNumberSequence.status == NfeNumberSequenceStatusEnum.ACTIVE.value,
-            )
-            .with_for_update()
-            .first()
-        )
-
-        if not sequence:
-            raise ValueError(
-                "Sequência numérica da NF-e não configurada para este importador, "
-                "ambiente, modelo e série."
-            )
-
-        if sequence.current_number < sequence.initial_number - 1:
-            sequence.current_number = sequence.initial_number - 1
-
-        next_number = sequence.current_number + 1
-
-        if next_number > sequence.max_number:
-            raise ValueError(
-                "Sequência numérica da NF-e atingiu o número máximo permitido."
-            )
-
+        if sequence and sequence.status != NfeNumberSequenceStatusEnum.ACTIVE.value:
+            raise ValueError("A sequência desta série está inativa.")
+        minimum = max(used + 1, sequence.initial_number if sequence else 1,
+                      (sequence.current_number or 0) + 1 if sequence else 1,
+                      (sequence.last_reserved_number or 0) + 1 if sequence else 1)
+        number = minimum if requested is None else requested
+        if number < minimum:
+            raise ValueError(f"Número indisponível nesta série. O próximo número livre na Click é {minimum}.")
+        if number > (sequence.max_number if sequence else 999999999):
+            raise ValueError("Sequência numérica da NF-e atingiu o número máximo permitido.")
+        if not sequence and requested is None:
+            raise ValueError("Sequência numérica da NF-e não configurada para este importador, ambiente, modelo e série.")
+        if requested is not None and (not sequence or number > minimum) and getattr(self.current_user, "role", None) != "admin":
+            raise ValueError("Um administrador deve iniciar a série ou autorizar o avanço do contador.")
         now = datetime.now()
+        if not sequence:
+            sequence = NfeNumberSequence(organization_id=owner, client_id=client_id, model=model,
+                environment=environment, series=str(int(series)), initial_number=number, max_number=999999999,
+                status="active", created_by_user_id=self.current_user.id, created_at=now)
+            db.session.add(sequence)
+        sequence.current_number = sequence.last_reserved_number = number
+        sequence.last_reserved_at = sequence.updated_at = now
+        return number
 
-        sequence.current_number = next_number
-        sequence.last_reserved_number = next_number
-        sequence.last_reserved_at = now
-        sequence.updated_at = now
-
-        return next_number
-    
     def create_or_update_nfe_number_sequence(
         self,
         *,
@@ -131,19 +109,7 @@ class NfeNumberSequenceService:
         if current_number is not None and current_number < 0:
             raise ValueError("Número atual da sequência não pode ser negativo.")
 
-        sequence = (
-            NfeNumberSequence.query
-            .filter(
-                NfeNumberSequence.organization_id == self.current_user.organization_id,
-                NfeNumberSequence.client_id == client_id,
-                NfeNumberSequence.environment == environment,
-                NfeNumberSequence.model == model,
-                NfeNumberSequence.series == series,
-            )
-            .with_for_update()
-            .first()
-        )
-
+        sequence = self._sequence(client_id, environment, model, series)
         now = datetime.now()
         is_new = sequence is None
         if is_new:

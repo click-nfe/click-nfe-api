@@ -325,6 +325,19 @@ def delete_nfe_draft(draft_id: str):
         return bad_request_response(exc)
 
 
+@nfe_draft_bp.put("/<draft_id>/number")
+@auth_required
+def assign_draft_number(draft_id: str):
+    data = json_payload()
+    try:
+        draft = _service().assign_draft_number(uuid_or_404(draft_id), data.get("series"), data.get("number"))
+        db.session.commit()
+        return jsonify({"draft_id": str(draft.id), "series": draft.series, "number": draft.number})
+    except ValueError as exc:
+        db.session.rollback()
+        return bad_request_response(exc)
+
+
 @nfe_draft_bp.post("/<draft_id>/generate-access-key")
 @auth_required
 def generate_nfe_draft_access_key(draft_id: str):

@@ -139,7 +139,7 @@ class ClientImportTaxRuleSchema(Schema):
                     f"configuration_json.{field_name} deve ser numérico.",
                     field_name="configuration_json",
                 )
-            if not Decimal("0") <= value <= Decimal("100"):
+            if not value.is_finite() or not Decimal("0") <= value <= Decimal("100"):
                 raise ValidationError(
                     f"configuration_json.{field_name} deve estar entre 0 e 100.",
                     field_name="configuration_json",
@@ -186,6 +186,9 @@ class ClientImportTaxRuleSchema(Schema):
                 "50, 51, 60, 70 ou 90.",
                 field_name="configuration_json",
             )
+        if configuration.get("icms_gross_up_rate") not in (None, ""):
+            if cst != "90" or not 0 < decimal_rate("icms_gross_up_rate") < 100:
+                raise ValidationError("Alíquota de composição da base: use CST 90 e um percentual maior que 0 e menor que 100.", field_name="configuration_json")
         raw_rate = configuration.get("icms_rate")
         raw_confirmed = configuration.get("icms_tax_treatment_confirmed")
         if raw_confirmed not in (None, True, False):
