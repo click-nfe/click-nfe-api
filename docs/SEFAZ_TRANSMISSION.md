@@ -1,6 +1,6 @@
 # Checkpoint SEFAZ — NF-e modelo 55
 
-O serviço envia uma NF-e filha assinada por lote assíncrono (`indSinc=0`). Cada POST salva uma tentativa antes da chamada externa. Resposta ambígua, falha de rede ou queda do processo bloqueia novo POST: use a consulta de recibo ou da chave para reconciliar. Não há repetição automática da autorização.
+O serviço envia uma NF-e filha assinada por lote síncrono (`indSinc=1`; NT 2025.001, rejeição 452). Cada POST salva uma tentativa antes da chamada externa. Resposta ambígua, falha de rede ou queda do processo bloqueia novo POST: use a consulta de recibo ou da chave para reconciliar. Não há repetição automática da autorização.
 
 ## Configuração
 
@@ -11,7 +11,23 @@ NFE_SEFAZ_PRODUCTION_ENDPOINTS_JSON={"41":{"authorization":"https://nfe.sefa.pr.
 NFE_SEFAZ_TRANSMISSION_ENABLED=false
 ```
 
-`NFE_SEFAZ_PRODUCTION_ENDPOINTS_JSON` é opcional e sobrescreve campos dos cUFs ativos no catálogo. Não reutilize endpoints de NFC-e. A API não consulta WSDL automaticamente; confirme o endpoint e o credenciamento da UF antes do primeiro envio real. O A1 ativo vinculado à emissão é resolvido pelo cofre já existente e usado também no TLS mútuo. O XML assinado é verificado novamente antes da transmissão. Após revisar a emissão, habilite `NFE_SEFAZ_TRANSMISSION_ENABLED=true`.
+`NFE_SEFAZ_PRODUCTION_ENDPOINTS_JSON` é opcional e sobrescreve campos dos cUFs ativos no catálogo. Não reutilize endpoints de NFC-e. A API não consulta WSDL automaticamente; confirme o endpoint e o credenciamento da UF antes do primeiro envio real. O A1 ativo vinculado à emissão é resolvido pelo cofre já existente e usado também no TLS mútuo. O XML assinado é verificado novamente antes da transmissão. Para o primeiro envio use o piloto por cliente descrito abaixo.
+
+## Piloto SP: ensaio técnico e primeira emissão pela interface
+
+1. Confirme o **estabelecimento emitente** (UF SP, cUF 35), IE, credenciamento para NF-e modelo 55 no ambiente que será usado e A1 ativo cadastrado na Click para o cliente. Confira com o fiscal a operação e as regras de SP. Desembaraço em SP, sozinho, não define o autorizador. Antes do piloto de produção, confirme que a operação não foi autorizada por outro emissor e alinhe série/próximo número com o ERP. Cancelamento e inutilização ainda não estão disponíveis pela Click; combine o procedimento com o responsável.
+2. Para o **ensaio de homologação**, use o XML individual numerado, validado, não assinado da etapa 7. A equipe técnica usa a mesma versão da API, acesso ao cofre já cadastrado e uma pasta privada e persistente (não use o disco efêmero do Cloud Run). O comando altera só uma cópia: numeração de teste, data, chave, ambiente e nome do destinatário. Não altera o original, o rascunho, o contador nem o status da etapa 9. Escolha no ambiente de testes uma combinação de série/número livre, diferente da origem. A API de produção pode continuar desligada durante todo o ensaio.
+3. Na configuração **do processo de ensaio** habilite apenas `NFE_SEFAZ_SP_HOMOLOGATION_ENABLED=true`. Exemplo (substitua os UUIDs e a numeração; não informe o certificado nem a senha no terminal):
+
+   ```sh
+   flask --app wsgi sefaz-sp-teste preparar --org "$ORG_ID" --cliente "$CLIENTE_ID" --serie 2 --numero 1 origem.xml homologacao.xml
+   flask --app wsgi sefaz-sp-teste enviar --org "$ORG_ID" --cliente "$CLIENTE_ID" homologacao.xml
+   flask --app wsgi sefaz-sp-teste consultar --org "$ORG_ID" --cliente "$CLIENTE_ID" homologacao.xml
+   ```
+
+   O envio aceita somente XML assinado de SP com `tpAmb=2` e usa exclusivamente os [endereços oficiais de homologação paulista](https://portal.fazenda.sp.gov.br/servicos/nfe/Paginas/URL-WEBSERVICES.aspx). O recibo do teste é o resultado exibido com chave e protocolo. Em caso de timeout, guarde a cópia e o marcador de envio na mesma pasta; use apenas `consultar` pela chave. Confira autorização (`cStat=100` ou `150` e protocolo) antes de liberar o piloto.
+4. **Produção:** implante a API, verifique o catálogo ativo para cUF 35 e configure, na mesma revisão do Cloud Run, `NFE_SEFAZ_PILOT_IMPORTER_IDS=<UUID do cadastro do cliente>` e `NFE_SEFAZ_TRANSMISSION_ENABLED=true`. **Lista vazia não restringe por cliente** (comportamento anterior); o valor é UUID de cliente, não CNPJ nem ID de processo. Retirar um cliente da lista bloqueia novos envios dele e mantém a consulta de resultados pendentes com a transmissão global ligada.
+5. Na Click, etapa 7: gerar XML de produção com número e validar. Etapa 8: assinar com o A1. Etapa 9: um administrador confere a chave, escolhe **Transmitir à SEFAZ** e confirma. Só entregue o XML autorizado (`nfeProc`) e o DANFE definitivo após a confirmação do protocolo. Se a resposta for incerta, use **Consultar resultado**. Em caso de rejeição, guarde código e motivo para correção antes de qualquer nova tentativa.
 
 ## Fluxo por filha
 

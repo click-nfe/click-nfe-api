@@ -21,10 +21,14 @@ from app.services.nfe_sefaz import (
 
 
 class SefazIssuanceService:
-    def __init__(self, draft_service, client: SefazClient, *, enabled: bool):
+    def __init__(self, draft_service, client: SefazClient, *, enabled: bool, pilot_importers: str = ""):
         self.drafts = draft_service
         self.client = client
         self.enabled = enabled
+        self.pilot_importers = {item.strip().lower() for item in pilot_importers.split(",")} if pilot_importers else set()
+
+    def _can_transmit(self, draft):
+        return self.enabled and (not self.pilot_importers or str(draft.importer_id).lower() in self.pilot_importers)
 
     def _issuance(self, draft):
         return NfeIssuance.query.filter_by(
@@ -34,7 +38,7 @@ class SefazIssuanceService:
     def status(self, draft):
         issuance = self._issuance(draft)
         if not issuance:
-            return {"status": "not_signed", "enabled": self.enabled}
+            return {"status": "not_signed", "enabled": self._can_transmit(draft)}
         attempts = (NfeIssuanceAttempt.query.filter_by(nfe_issuance_id=issuance.id)
                     .order_by(NfeIssuanceAttempt.started_at.desc()).limit(12).all())
         authorized = NfeXmlVersion.query.filter_by(
@@ -43,7 +47,8 @@ class SefazIssuanceService:
         latest = attempts[0] if attempts else None
         return {
             "id": str(issuance.id), "status": issuance.status,
-            "enabled": self.enabled, "access_key": issuance.access_key,
+            "enabled": self.enabled if issuance.status in {"processing", "submitted", "submission_pending"} else self._can_transmit(draft),
+            "access_key": issuance.access_key,
             "receipt_number": issuance.receipt_number,
             "protocol_number": issuance.protocol_number,
             "rejection_code": issuance.rejection_code,
@@ -132,6 +137,8 @@ class SefazIssuanceService:
     def transmit(self, draft):
         if not self.enabled:
             raise SefazConfigurationError("Transmissão SEFAZ desabilitada. Configure NFE_SEFAZ_TRANSMISSION_ENABLED.")
+        if not self._can_transmit(draft):
+            raise SefazConfigurationError("Emitente não habilitado para o piloto de transmissão em produção.")
         issuance = self._issuance(draft)
         if not issuance or issuance.status != "signed":
             raise SefazConfigurationError("A emissão não está assinada ou já teve uma tentativa de transmissão. Consulte a situação.")

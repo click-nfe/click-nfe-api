@@ -1,4 +1,4 @@
-"""SOAP 1.2 NF-e 4.00 transport. One signed NF-e is sent per asynchronous lot."""
+"""SOAP 1.2 NF-e 4.00 transport. One signed NF-e is sent per synchronous lot."""
 
 from __future__ import annotations
 
@@ -47,7 +47,7 @@ def _xml(data: bytes | str):
     return etree.fromstring(data.encode() if isinstance(data, str) else data, parser)
 
 
-def signed_identity(signed_xml: str) -> tuple[str, str, str]:
+def signed_identity(signed_xml: str, *, expected_environment: str = "1") -> tuple[str, str, str]:
     root = _xml(signed_xml)
     inf = root.find(f"{{{NS}}}infNFe")
     key = (inf.get("Id") or "").removeprefix("NFe") if inf is not None else ""
@@ -55,12 +55,14 @@ def signed_identity(signed_xml: str) -> tuple[str, str, str]:
     environment = root.findtext(f".//{{{NS}}}ide/{{{NS}}}tpAmb") or ""
     if not re.fullmatch(r"\d{44}", key) or not re.fullmatch(r"\d{2}", state):
         raise SefazConfigurationError("Chave ou UF ausente do XML assinado.")
-    if environment != "1":
-        raise SefazConfigurationError("A transmissão exige XML de produção (tpAmb=1).")
+    if expected_environment not in {"1", "2"} or environment != expected_environment:
+        raise SefazConfigurationError(f"Ambiente do XML incompatível com o serviço (tpAmb={expected_environment}).")
+    if not key.startswith(state):
+        raise SefazConfigurationError("A UF da chave difere da UF do emitente.")
     return key, state, environment
 
 
-def parse_reply(payload: bytes, expected_key: str, *, kind: str) -> SefazReply:
+def parse_reply(payload: bytes, expected_key: str, *, kind: str, expected_environment: str = "1") -> SefazReply:
     try:
         root = _xml(payload)
         if root.find(f".//{{{SOAP}}}Fault") is not None:
@@ -74,19 +76,26 @@ def parse_reply(payload: bytes, expected_key: str, *, kind: str) -> SefazReply:
         code = result.findtext(f"{{{NS}}}cStat") or ""
         message = result.findtext(f"{{{NS}}}xMotivo") or ""
         environment = result.findtext(f"{{{NS}}}tpAmb")
-        if environment != "1" or not code:
+        if environment != expected_environment or not code:
             raise SefazTransportError("Ambiente ou código SEFAZ inválido; consulte a chave.")
         receipt = result.findtext(f".//{{{NS}}}nRec")
         protocol = result.find(f".//{{{NS}}}protNFe")
         info = protocol.find(f"{{{NS}}}infProt") if protocol is not None else None
         if info is not None:
-            code = info.findtext(f"{{{NS}}}cStat") or code
+            if kind in {"authorization", "receipt"} and code != "104":
+                raise SefazTransportError("Resultado do lote incompatível com o protocolo; consulte a chave.")
+            detail_code = info.findtext(f"{{{NS}}}cStat")
+            if kind == "protocol" and detail_code in {"100", "150"} and code not in {"100", "150"}:
+                raise SefazTransportError("Situação atual da chave não confirma a autorização; confira na SEFAZ.")
+            code = detail_code
+            if not code:
+                raise SefazTransportError("Protocolo sem resultado; consulte a chave.")
             message = info.findtext(f"{{{NS}}}xMotivo") or message
             key = info.findtext(f"{{{NS}}}chNFe")
             if key != expected_key:
                 raise SefazTransportError("Chave do protocolo não corresponde ao XML enviado.")
-            environment = info.findtext(f"{{{NS}}}tpAmb") or environment
-            if environment != "1":
+            environment = info.findtext(f"{{{NS}}}tpAmb")
+            if environment != expected_environment:
                 raise SefazTransportError("Protocolo retornado em ambiente diferente.")
         else:
             key = None
@@ -113,6 +122,8 @@ def authorized_xml(signed_xml: str, reply: SefazReply) -> str:
 
 
 class SefazClient:
+    environment = "1"
+
     def __init__(self, endpoints: dict, *, timeout: float = 20, session=None):
         self.endpoints = endpoints
         self.timeout = timeout
@@ -156,22 +167,22 @@ class SefazClient:
         return url
 
     def authorize(self, signed_xml: str, material: CertificateMaterial) -> SefazReply:
-        key, state, _ = signed_identity(signed_xml)
+        key, state, _ = signed_identity(signed_xml, expected_environment=self.environment)
         payload = etree.Element(f"{{{NS}}}enviNFe", nsmap={None: NS}, versao="4.00")
         etree.SubElement(payload, f"{{{NS}}}idLote").text = str(int.from_bytes(os.urandom(6), "big"))
-        etree.SubElement(payload, f"{{{NS}}}indSinc").text = "0"
+        etree.SubElement(payload, f"{{{NS}}}indSinc").text = "1"
         payload.append(_xml(signed_xml))
         return self._request("authorization", "NFeAutorizacao4", "nfeAutorizacaoLote", payload, state, key, material)
 
     def query_receipt(self, key: str, state: str, receipt: str, material: CertificateMaterial) -> SefazReply:
         payload = etree.Element(f"{{{NS}}}consReciNFe", nsmap={None: NS}, versao="4.00")
-        etree.SubElement(payload, f"{{{NS}}}tpAmb").text = "1"
+        etree.SubElement(payload, f"{{{NS}}}tpAmb").text = self.environment
         etree.SubElement(payload, f"{{{NS}}}nRec").text = receipt
         return self._request("receipt", "NFeRetAutorizacao4", "nfeRetAutorizacaoLote", payload, state, key, material)
 
     def query_protocol(self, key: str, state: str, material: CertificateMaterial) -> SefazReply:
         payload = etree.Element(f"{{{NS}}}consSitNFe", nsmap={None: NS}, versao="4.00")
-        etree.SubElement(payload, f"{{{NS}}}tpAmb").text = "1"
+        etree.SubElement(payload, f"{{{NS}}}tpAmb").text = self.environment
         etree.SubElement(payload, f"{{{NS}}}xServ").text = "CONSULTAR"
         etree.SubElement(payload, f"{{{NS}}}chNFe").text = key
         return self._request("protocol", "NFeConsultaProtocolo4", "nfeConsultaNF", payload, state, key, material)
@@ -200,8 +211,21 @@ class SefazClient:
                 )
             if response.status_code != 200:
                 raise SefazTransportError(f"SEFAZ retornou HTTP {response.status_code}; consulte a chave.")
-            return parse_reply(response.content, key, kind=operation)
+            return parse_reply(response.content, key, kind=operation, expected_environment=self.environment)
         except (requests.RequestException, OSError, ValueError) as exc:
             if isinstance(exc, SefazConfigurationError):
                 raise
             raise SefazTransportError("Falha de comunicação com a SEFAZ; consulte a chave.") from exc
+
+
+class SpHomologationClient(SefazClient):
+    """Technical pilot only. No production endpoint overrides or fallback."""
+    environment = "2"
+
+    def __init__(self, *, timeout: float = 20, session=None):
+        base = "https://homologacao.nfe.fazenda.sp.gov.br/ws/"
+        super().__init__({"35": {
+            "authorization": base + "nfeautorizacao4.asmx",
+            "receipt": base + "nferetautorizacao4.asmx",
+            "protocol": base + "nfeconsultaprotocolo4.asmx",
+        }}, timeout=timeout, session=session)
