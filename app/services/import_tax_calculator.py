@@ -4,6 +4,8 @@ from copy import deepcopy
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 from typing import Any
 
+from .portal_item_fiscal import PortalRtcError, portal_rtc_group, without_embedded_additions
+
 
 class ImportTaxCalculationError(ValueError):
     pass
@@ -197,6 +199,7 @@ class ImportTaxCalculator:
                     "A alíquota do ICMS ST retido deve estar entre zero e 100."
                 )
 
+        items = [without_embedded_additions(item) for item in items]
         costs = additional_costs or {}
         cost_totals = {
             "afrmm": self._money(costs.get("afrmm")),
@@ -615,7 +618,13 @@ class ImportTaxCalculator:
                 item.get("tax_classification_code")
                 or configuration.get("tax_classification_code")
             )
-            if classification:
+            try:
+                portal_rtc = portal_rtc_group(item, configuration)
+            except PortalRtcError as exc:
+                raise ImportTaxCalculationError(str(exc)) from exc
+            if portal_rtc is not None:
+                taxes["ibs_cbs"] = portal_rtc
+            elif classification:
                 ibs_uf_rate = self._decimal(configuration.get("ibs_uf_rate"))
                 ibs_mun_rate = self._decimal(configuration.get("ibs_mun_rate"))
                 cbs_rate = self._decimal(configuration.get("cbs_rate"))
