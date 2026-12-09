@@ -249,8 +249,40 @@ class ImportNfeService:
             raise ValueError("Rascunho fiscal não encontrado.")
         return draft
     
+    def _lock_numbered_draft(self, draft_id):
+        draft = self.nfe_draft_query_for_current_user().filter_by(id=draft_id).populate_existing().with_for_update().first()
+        if draft is None:
+            raise ValueError("Rascunho fiscal não encontrado.")
+        return draft
+
+    def assign_draft_number(self, draft_id, series, number):
+        sequence = NfeNumberSequenceService(self.current_user)
+        aliases = sequence.series_aliases(series)
+        if type(number) is not int or not 1 <= number <= 999999999:
+            raise ValueError("Número dessa nota deve estar entre 1 e 999999999.")
+        draft = self._lock_numbered_draft(draft_id)
+        if draft.number == number and draft.series in aliases:
+            return draft  # retry of the same reservation, never advance twice
+        if (draft.number is not None or draft.access_key
+            or draft.status not in {"draft", "validation_failed", "ready_for_xml"}
+            or NfeXmlVersion.query.filter_by(nfe_draft_id=draft.id).first()):
+            raise ValueError("Esta NF-e já possui numeração ou XML. A reserva não pode ser alterada.")
+        if self._enum_value(draft.environment) != "production" or self._enum_value(draft.model) != "55":
+            raise ValueError("A reserva exige NF-e modelo 55 no ambiente de produção.")
+        draft.number = sequence.reserve_next_number(client_id=draft.importer_id, environment=draft.environment,
+            model=draft.model, series=series, requested=number)
+        draft.series = str(int(series))
+        fiscal = deepcopy(draft.fiscal_payload or {})
+        fiscal.setdefault("document", {}).update(series=draft.series, number=draft.number)
+        draft.fiscal_payload = fiscal
+        draft.updated_at = datetime.utcnow()
+        db.session.flush()
+        return draft
+
     def generate_access_key_for_draft(self, draft_id):
-        draft = self.get_nfe_draft_or_404(draft_id)
+        draft = self._lock_numbered_draft(draft_id)
+        if draft.access_key:
+            raise ValueError("Esta NF-e já possui chave de acesso.")
 
         if draft.status not in ["ready_for_xml", "xml_generated", "validation_failed"]:
             raise ValueError(
@@ -951,7 +983,7 @@ class ImportNfeService:
                 .first()
             )
 
-        comparable_series = {series, series.zfill(3)}
+        comparable_series = {series, series.zfill(3), series.zfill(2), series.lstrip("0") or "0"}
         sequence = (
             NfeNumberSequence.query.filter(
                 NfeNumberSequence.organization_id == self._require_organization_id(),
@@ -3922,6 +3954,11 @@ class ImportNfeService:
             created_at=now,
             updated_at=now,
         )
+        if draft.number is not None:
+            NfeNumberSequenceService(self.current_user).reserve_next_number(
+                client_id=draft.importer_id, environment=draft.environment, model=draft.model,
+                series=draft.series, requested=draft.number,
+            )
         db.session.add(draft)
         db.session.flush()
 
@@ -4578,7 +4615,7 @@ class ImportNfeService:
         return validation
 
     def generate_unsigned_xml(self, draft: NfeDraft) -> NfeXmlVersion:
-        draft = self.get_nfe_draft_or_404(draft.id)
+        draft = self._lock_numbered_draft(draft.id)
 
         if not draft.access_key:
             self.generate_access_key_for_draft(draft.id)
@@ -6303,6 +6340,7 @@ class ImportNfeService:
             "icms_cst": icms.get("cst") or "90",
             "icms_base_method": icms.get("base_method") or "3",
             "icms_rate": icms.get("rate"),
+            "icms_gross_up_rate": icms.get("gross_up_rate") if icms.get("cst") == "90" else None,
             "icms_base_reduction_rate": icms.get("base_reduction_rate"),
             "icms_deferment_rate": icms.get("deferment_rate"),
             "icms_st_base_method": icms.get("st_base_method"),

@@ -543,3 +543,22 @@ def test_rejects_nominal_rate_for_non_taxed_icms():
             [reference_item()],
             configuration={"icms_cst": "40", "icms_rate": "19.5"},
         )
+
+
+def test_separate_cst90_base_rate_keeps_xml_rate_and_reconciles_three_items():
+    items = []
+    for extra in ("917.76", "917.76", "917.77"):
+        row = reference_item()
+        row.update(product_value="68311.85", customs_value="68311.85", freight_value="0", insurance_value="0",
+                   discount_value="0", other_value=extra)
+        for tax, value in {"ii": "12296.13", "ipi": "28212.79", "pis": "1434.55", "cofins": "6592.09"}.items():
+            row["tax_payload"][tax]["value"] = value
+        items.append(row)
+    conf = {**configuration(), "icms_rate": "2.6", "icms_gross_up_rate": "4"}
+    calculated, totals = ImportTaxCalculator().calculate(items, configuration=conf)
+    assert [i["tax_payload"]["icms"]["base"] for i in calculated] == ["122672.05", "122672.05", "122672.06"]
+    assert all((i["tax_payload"]["icms"]["rate"], i["tax_payload"]["icms"]["value"]) == ("2.6000", "3189.47") for i in calculated)
+    assert totals["icms_base"] == "368016.16" and totals["icms_value"] == "9568.41"
+    assert totals["invoice_value"] == "362863.93"
+    with pytest.raises(ImportTaxCalculationError):
+        ImportTaxCalculator().calculate(items, configuration={**conf, "icms_cst": "00"})

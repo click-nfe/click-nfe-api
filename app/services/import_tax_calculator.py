@@ -48,6 +48,14 @@ class ImportTaxCalculator:
         raw_icms_rate = configuration.get("icms_rate")
         has_icms_rate = raw_icms_rate not in (None, "")
         icms_rate = self._decimal(raw_icms_rate)
+        # Optional rate used only to compose the base "por dentro"; pICMS stays the highlighted rate.
+        raw_gross_up = configuration.get("icms_gross_up_rate")
+        gross_up_rate = icms_rate
+        if raw_gross_up not in (None, ""):
+            gross_up_rate = self._decimal(raw_gross_up)
+            if icms_cst != "90" or not gross_up_rate.is_finite() or not 0 < gross_up_rate < 100:
+                raise ImportTaxCalculationError("A alíquota de composição da base exige CST 90 e valor entre 0 e 100 (exclusivos).")
+
         raw_tax_treatment_confirmed = configuration.get(
             "icms_tax_treatment_confirmed"
         )
@@ -423,7 +431,7 @@ class ImportTaxCalculator:
             else:
                 icms_full_base = self._money(
                     icms_base_numerator
-                    / (Decimal("1") - icms_rate / Decimal("100"))
+                    / (Decimal("1") - gross_up_rate / Decimal("100"))
                 )
                 icms_base = icms_full_base
                 icms_operation_value = None
@@ -475,6 +483,7 @@ class ImportTaxCalculator:
                     else None
                 ),
                 "rate": self._format_rate(icms_rate) if has_icms_rate else None,
+                "gross_up_rate": self._format_rate(gross_up_rate) if raw_gross_up not in (None, "") else None,
                 "value": (
                     self._format_money(icms_value)
                     if icms_value is not None
