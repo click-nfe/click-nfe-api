@@ -165,7 +165,8 @@ def test_duimp_fetch_failure_retains_diagnostic_after_rollback(
         assert log.response_payload is None
 
 
-def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api):
+@pytest.mark.parametrize("direct_reply", [False, True], ids=["timeout-consulta", "autorizacao-sincrona"])
+def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, direct_reply):
     client, headers, importer_id = api
 
     profile = client.put(
@@ -590,6 +591,10 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api):
         def authorize(self, signed_xml, material):
             self.posts += 1
             assert key in signed_xml and material.pkcs12_bytes
+            if direct_reply:
+                from app.services.nfe_sefaz import parse_reply
+                body = f'<retEnviNFe xmlns="{NS}"><tpAmb>1</tpAmb><cStat>104</cStat>{protocol_xml}</retEnviNFe>'
+                return parse_reply(body.encode(), key, kind="authorization")
             raise SefazTransportError("Resultado incerto")
 
         def query_protocol(self, queried_key, state, material):
@@ -600,20 +605,32 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api):
 
     fake = FakeSefaz()
     client.application.config.update(NFE_SEFAZ_TRANSMISSION_ENABLED=True, NFE_SEFAZ_CLIENT=fake)
-    uncertain = client.post(f"/nfe-drafts/{draft_id}/sefaz/transmit", headers=headers)
-    assert uncertain.status_code == 503, uncertain.get_json()
-    assert uncertain.get_json()["status"]["status"] == "processing"
-    assert "não retransmita" in uncertain.get_json()["status"]["next_action"]
+    client.application.config["NFE_SEFAZ_PILOT_IMPORTER_IDS"] = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+    assert not client.get(f"/nfe-drafts/{draft_id}/sefaz", headers=headers).get_json()["enabled"]
+    assert client.post(f"/nfe-drafts/{draft_id}/sefaz/transmit", headers=headers).status_code == 400
+    assert fake.posts == 0
+    client.application.config["NFE_SEFAZ_PILOT_IMPORTER_IDS"] = str(importer_id)
+    outcome = client.post(f"/nfe-drafts/{draft_id}/sefaz/transmit", headers=headers)
+    if direct_reply:
+        assert outcome.status_code == 200 and outcome.get_json()["status"] == "authorized"
+        assert fake.queries == 0
+    else:
+        assert outcome.status_code == 503, outcome.get_json()
+        assert outcome.get_json()["status"]["status"] == "processing"
+        assert "não retransmita" in outcome.get_json()["status"]["next_action"]
+        assert client.post(f"/nfe-drafts/{draft_id}/sefaz/transmit", headers=headers).status_code == 400
+        assert fake.posts == 1
+        # Removing the pilot cannot strand an earlier attempt.
+        client.application.config["NFE_SEFAZ_PILOT_IMPORTER_IDS"] = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+        assert client.get(f"/nfe-drafts/{draft_id}/sefaz", headers=headers).get_json()["enabled"]
+        outcome = client.post(f"/nfe-drafts/{draft_id}/sefaz/reconcile", headers=headers)
+        assert outcome.status_code == 200 and fake.queries == 1
+    assert outcome.get_json()["status"] == "authorized"
+    assert outcome.get_json()["protocol_number"] == "141260000000001"
+    assert outcome.get_json()["last_response_code"] == "100"
+    assert "XML autorizado" in outcome.get_json()["next_action"]
     duplicate = client.post(f"/nfe-drafts/{draft_id}/sefaz/transmit", headers=headers)
-    assert duplicate.status_code == 400
-    assert fake.posts == 1
-    reconciled = client.post(f"/nfe-drafts/{draft_id}/sefaz/reconcile", headers=headers)
-    assert reconciled.status_code == 200, reconciled.get_json()
-    assert reconciled.get_json()["status"] == "authorized"
-    assert reconciled.get_json()["protocol_number"] == "141260000000001"
-    assert reconciled.get_json()["last_response_code"] == "100"
-    assert "XML autorizado" in reconciled.get_json()["next_action"]
-    assert fake.queries == 1
+    assert duplicate.status_code == 400 and fake.posts == 1
     authorized = client.get(f"/nfe-drafts/{draft_id}/sefaz/authorized-xml", headers=headers)
     assert authorized.status_code == 200
     assert b"nfeProc" in authorized.data and b"protNFe" in authorized.data
