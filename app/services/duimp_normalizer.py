@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from ..integrations.portal_unico import DuimpIdentifier
+from .portal_item_fiscal import portal_rtc_classification, without_embedded_additions
 
 
 class DuimpNormalizer:
@@ -167,7 +168,7 @@ class DuimpNormalizer:
         internal_codes = self._catalog_internal_codes(product, catalog)
         internal_product_code = internal_codes[0] if len(internal_codes) == 1 else None
 
-        return {
+        normalized = {
             "number": str(identification.get("numeroItem") or ""),
             # "Código do Produto" da relação de itens da DUIMP. O código
             # interno enriquecido pelo Catálogo é mantido em campo separado.
@@ -227,6 +228,7 @@ class DuimpNormalizer:
             "manufacturer": self._foreign_operator(manufacturer),
             "raw": raw_item,
         }
+        return without_embedded_additions(normalized)
 
     @staticmethod
     def _catalog_internal_codes(product: dict[str, Any], catalog: dict[str, Any]) -> list[str]:
@@ -476,10 +478,10 @@ class DuimpNormalizer:
         if direct:
             return self._digits(direct).zfill(6)
         for attribute in raw_item.get("atributosDuimp") or []:
-            code = self._string(attribute.get("codigo")).lower()
+            code = (self._string(attribute.get("codigo")) or "").lower()
             if "classtrib" in code or "class_trib" in code:
                 return self._digits(attribute.get("valor")).zfill(6)
-        return None
+        return portal_rtc_classification(raw_item)
 
     def _foreign_operator(self, payload: dict[str, Any]) -> dict[str, Any]:
         country = payload.get("pais") or {}

@@ -40,9 +40,11 @@ class NfeXmlBuilder:
         self._build_ide(inf_nfe, payload, numbered=access_key is not None)
         self._build_issuer(inf_nfe, payload.get("issuer") or {})
         self._build_recipient(inf_nfe, payload.get("recipient") or {})
-        for item in payload.get("items") or []:
+        items = payload.get("items") or []
+        for item in items:
             self._build_item(inf_nfe, payload, item)
-        self._build_totals(inf_nfe, payload.get("totals") or {})
+        has_rtc_items = any((item.get("tax_payload") or {}).get("ibs_cbs") for item in items)
+        self._build_totals(inf_nfe, payload.get("totals") or {}, has_rtc_items=has_rtc_items)
         self._build_transport(inf_nfe, payload.get("transport") or {})
         self._build_payment(inf_nfe, payload.get("payment") or {}, payload.get("totals") or {})
         self._build_additional_info(inf_nfe, payload.get("additional_info") or {})
@@ -425,7 +427,7 @@ class NfeXmlBuilder:
         self._text(cbs, "pCBS", self._rate(data.get("cbs_rate")))
         self._text(cbs, "vCBS", self._money(data.get("cbs_value")))
 
-    def _build_totals(self, parent: ET.Element, totals: dict[str, Any]) -> None:
+    def _build_totals(self, parent: ET.Element, totals: dict[str, Any], *, has_rtc_items: bool) -> None:
         total = ET.SubElement(parent, self._tag("total"))
         icms = ET.SubElement(total, self._tag("ICMSTot"))
         values = (
@@ -440,7 +442,7 @@ class NfeXmlBuilder:
         for tag, key in values:
             self._text(icms, tag, self._money(totals.get(key) if key else 0))
 
-        if self._decimal(totals.get("ibs_cbs_base")) or self._decimal(totals.get("cbs_value")):
+        if has_rtc_items or self._decimal(totals.get("ibs_cbs_base")) or self._decimal(totals.get("cbs_value")):
             rtc = ET.SubElement(total, self._tag("IBSCBSTot"))
             self._text(rtc, "vBCIBSCBS", self._money(totals.get("ibs_cbs_base")))
             gibs = ET.SubElement(rtc, self._tag("gIBS"))

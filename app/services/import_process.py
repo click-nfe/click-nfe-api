@@ -5542,6 +5542,9 @@ class ImportNfeService:
                     "discount_value": item.get("discount_value", "0"),
                     "other_value": item.get("other_value", "0"),
                     "import_payload": {
+                        "sale_additions_in_customs_value": (item.get("import_payload") or {}).get(
+                            "sale_additions_in_customs_value"
+                        ),
                         "duimp_number": duimp["number"],
                         "duimp_version": duimp.get("version"),
                         "registration_date": duimp.get("registration_date"),
