@@ -1,17 +1,51 @@
 # Checkpoint SEFAZ — NF-e modelo 55
 
-O serviço envia uma NF-e filha assinada por lote assíncrono (`indSinc=0`). Cada POST salva uma tentativa antes da chamada externa. Resposta ambígua, falha de rede ou queda do processo bloqueia novo POST: use a consulta de recibo ou da chave para reconciliar. Não há repetição automática da autorização.
+O serviço envia uma NF-e filha assinada por lote síncrono (`indSinc=1`; NT 2025.001, rejeição 452). Cada POST salva uma tentativa antes da chamada externa. Resposta ambígua, falha de rede ou queda do processo bloqueia novo POST: use a consulta de recibo ou da chave para reconciliar. Não há repetição automática da autorização.
 
-## Configuração
+## Cobertura e migração
 
-A transmissão inicia **desabilitada**. A migration `e62a7b9c104d` cria `sefaz_endpoints` e carrega os 27 cUFs com as três URLs HTTPS de NF-e modelo 55. A carga é um snapshot local da [relação oficial de serviços](https://dfe-portal.svrs.rs.gov.br/Nfe/Servicos) e da [relação de UFs por autorizador](https://www.nfe.fazenda.gov.br/portal/webServices.aspx?tipoConteudo=OUC%2FYVNWZfo%3D), consultadas em 2026-10-01. Ceará usa a SVRS, conforme [SEFAZ-CE](https://nfe.sefaz.ce.gov.br/pages/informacoes/web_services.jsf); Maranhão usa a SVAN. A migration é executada pelo serviço de migração no deploy, antes de ligar a transmissão. Para ajustes posteriores, altere as linhas da tabela ou aplique um override pontual no ambiente. Exemplo opcional para PR:
+O autorizador é escolhido pelo **estado do emitente** do XML (cUF e prefixo da chave), independentemente do local de desembaraço e do destinatário. Em 10/12/2026, as 81 URLs versionadas de autorização, retorno de recibo e consulta por chave em produção coincidiam com a [relação oficial da SVRS](https://dfe-portal.svrs.rs.gov.br/Nfe/Servicos). A distribuição das UFs segue o [Portal Nacional da NF-e](https://www.nfe.fazenda.gov.br/portal/webServices.aspx?tipoConteudo=OUC%2FYVNWZfo%3D).
 
-```dotenv
-NFE_SEFAZ_PRODUCTION_ENDPOINTS_JSON={"41":{"authorization":"https://nfe.sefa.pr.gov.br/nfe/NFeAutorizacao4","receipt":"https://nfe.sefa.pr.gov.br/nfe/NFeRetAutorizacao4","protocol":"https://nfe.sefa.pr.gov.br/nfe/NFeConsultaProtocolo4"}}
-NFE_SEFAZ_TRANSMISSION_ENABLED=false
+| Autorizador | UFs de emissão normal |
+|---|---|
+| Próprio | AM, BA, GO, MG, MS, MT, PE, RS, **SP** |
+| SVRS | AC, AL, AP, CE, DF, ES, PA, PB, PI, RJ, RN, RO, RR, **SC**, SE, TO |
+| SVAN | MA |
+| Paraná | Mantém o cadastro legado para consultas de envios anteriores; novos envios bloqueados na aplicação, mesmo se PR constar na lista. |
+
+A revisão Alembic `634d29af41ce` adiciona a tabela `sefaz_authorizer_services`, com os endereços de homologação e de consulta de status dos 11 autorizadores usados pelas 26 UFs. Preserva as linhas de produção, overrides e inativações existentes. Não há fallback entre produção e homologação. O deploy precisa aplicar a migration antes de usar o novo catálogo. Para conferir o banco efetivo, sem fazer chamada externa:
+
+```sh
+flask --app wsgi sefaz catalogo
+flask --app wsgi sefaz catalogo --uf SC
+flask --app wsgi sefaz catalogo --uf SP
 ```
 
-`NFE_SEFAZ_PRODUCTION_ENDPOINTS_JSON` é opcional e sobrescreve campos dos cUFs ativos no catálogo. Não reutilize endpoints de NFC-e. A API não consulta WSDL automaticamente; confirme o endpoint e o credenciamento da UF antes do primeiro envio real. O A1 ativo vinculado à emissão é resolvido pelo cofre já existente e usado também no TLS mútuo. O XML assinado é verificado novamente antes da transmissão. Após revisar a emissão, habilite `NFE_SEFAZ_TRANSMISSION_ENABLED=true`.
+## Homologar primeiro SC e SP
+
+1. Usar um estabelecimento emitente da UF correspondente, com IE, credenciamento para NF-e modelo 55 e A1 cadastrado na Click. O desembaraço em SP de uma importadora catarinense continua indo pela SVRS. A configuração fiscal e a numeração da NF-e devem ser conferidas com o emitente.
+2. Consultar **status**, sem enviar NF-e, reservar número ou alterar emissão. Os comandos usam UUIDs de organização/cliente e o certificado do cofre. `107` indica serviço em operação; não comprova credenciamento nem autorização de uma nota. Repetir com o emitente de SP. A opção explícita `--ambiente producao` consulta **somente status**, mesmo com a transmissão desligada.
+
+   ```sh
+   flask --app wsgi sefaz status --ambiente homologacao --uf SC --org "$ORG_ID" --cliente "$CLIENTE_ID"
+   ```
+
+3. Em uma pasta privada e **persistente** do ambiente técnico, preparar uma cópia do XML individual **numerado, não assinado e validado** da etapa 7. Definir série e número livres de teste, distintos da origem. O comando altera a cópia, recalcula chave e DV, assina e valida o XSD. O rascunho original e o contador fiscal não são alterados.
+4. Apenas no processo de homologação, usar `NFE_SEFAZ_HOMOLOGATION_ENABLED=true` para o envio. Os destinos vêm da tabela de homologação, com `tpAmb=2`. O comando guarda um marcador antes do POST; manter o XML e o marcador juntos. Em caso de falha de comunicação, consultar a chave; não reenviar de outra pasta ou de outra instância.
+
+   ```sh
+   flask --app wsgi sefaz preparar --org "$ORG_ID" --cliente "$CLIENTE_ID" --serie 2 --numero 1 origem.xml homologacao.xml
+   flask --app wsgi sefaz enviar --org "$ORG_ID" --cliente "$CLIENTE_ID" homologacao.xml
+   flask --app wsgi sefaz consultar --org "$ORG_ID" --cliente "$CLIENTE_ID" homologacao.xml
+   ```
+
+5. Registrar por UF e estabelecimento: ambiente, cStat, data/hora, chave e protocolo da nota de teste. Para avançar, exigir autorização do XML de teste e confirmação da mesma chave pela consulta. As demais UFs seguem o mesmo roteiro.
+
+## Produção pela etapa 9
+
+O deploy **não libera novos envios** por padrão. São necessários: chave global ligada, sigla da UF em `NFE_SEFAZ_PRODUCTION_UFS`, rota ativa e, para piloto, cliente em `NFE_SEFAZ_PILOT_IMPORTER_IDS`. A lista de UFs vazia bloqueia novos envios; a lista de clientes vazia **não** limita por cliente. Não há curinga. Exemplo **somente depois da homologação**: começar com `NFE_SEFAZ_PRODUCTION_UFS=SC` e o UUID do cliente piloto; para incorporar SP após seu ensaio, usar `SC,SP`. A flag global é `NFE_SEFAZ_TRANSMISSION_ENABLED`. Conferir a série e a última numeração utilizada nos demais sistemas e escolher uma operação ainda não autorizada. O primeiro envio real exige ação explícita de um administrador na etapa 9.
+
+Para suspender novos envios de uma UF, retire-a da lista e mantenha a chave global ligada para reconciliar tentativas pendentes. O override legado `NFE_SEFAZ_PRODUCTION_ENDPOINTS_JSON` vale somente para as rotas de produção e não libera PR nem UFs fora da lista.
 
 ## Fluxo por filha
 
@@ -22,7 +56,7 @@ NFE_SEFAZ_TRANSMISSION_ENABLED=false
 - `GET /nfe-drafts/{id}/sefaz/authorized-xml`: `nfeProc` com protocolo, apenas após autorização.
 - `GET /nfe-drafts/{id}/sefaz/danfe`: PDF do DANFE por NF-e filha autorizada, com chave e protocolo conferidos com o `nfeProc` persistido. Aceita modelo 55, retrato ou paisagem, produção e emissão normal; responde 400 antes da autorização ou para outro leiaute.
 
-O PDF da etapa de assinatura continua identificado como prévia sem valor fiscal. O DANFE após autorização é renderizado com BrazilFiscalReport 1.1.1 a partir do XML autorizado; as especificações do MOC 7.0, Anexo II, devem ser confrontadas com uma emissão representativa antes do uso operacional. Cancelamento, carta de correção, contingência, inutilização e recuperação de rejeições com uma nova versão fiscal continuam pendentes. O transporte não foi testado contra a SEFAZ real; testes automatizados usam respostas e conexão simuladas. A migration foi criada para revisão; não foi executada neste trabalho.
+O PDF da etapa de assinatura continua identificado como prévia sem valor fiscal. O DANFE após autorização é renderizado com BrazilFiscalReport 1.1.1 a partir do XML autorizado; as especificações do MOC 7.0, Anexo II, devem ser confrontadas com uma emissão representativa antes do uso operacional. Cancelamento, carta de correção, contingência, inutilização e recuperação de rejeições com uma nova versão fiscal continuam pendentes. O transporte não foi testado contra a SEFAZ real; testes automatizados usam respostas e conexão simuladas. As migrações do catálogo foram testadas em banco local; isso não atesta implantação em produção.
 
 Referência fiscal: Portal Nacional da NF-e, Documentos > Manuais > MOC 7.0 > Anexo II — Manual de Especificações Técnicas do DANFE e Código de Barras (https://www.nfe.fazenda.gov.br/portal/listaConteudo.aspx?tipoConteudo=ndIjl+iEFdE%3D).
 

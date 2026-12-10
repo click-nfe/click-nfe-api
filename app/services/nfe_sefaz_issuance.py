@@ -16,15 +16,36 @@ from app.models.nfe_issuance import (
 from app.services.fiscal_certificate import A1CertificateInspector
 from app.services.nfe_sefaz import (
     SefazClient, SefazConfigurationError, SefazReply, SefazTransportError,
-    authorized_xml, signed_identity,
+    allowed_production_states, authorized_xml, require_supported_state, signed_identity,
 )
 
 
 class SefazIssuanceService:
-    def __init__(self, draft_service, client: SefazClient, *, enabled: bool):
+    def __init__(self, draft_service, client: SefazClient, *, enabled: bool, pilot_importers: str = "", production_ufs: str = ""):
         self.drafts = draft_service
         self.client = client
         self.enabled = enabled
+        self.production_ufs = production_ufs
+        self.pilot_importers = {item.strip().lower() for item in pilot_importers.split(",")} if pilot_importers else set()
+
+    def _blocked_reason(self, draft, state):
+        if state == "41":
+            return "Paraná: novos envios bloqueados até a liberação da Receita Estadual."
+        if not self.enabled:
+            return "Transmissão SEFAZ desabilitada."
+        try:
+            allowed = allowed_production_states(self.production_ufs)
+        except SefazConfigurationError as exc:
+            return str(exc)
+        if state not in allowed:
+            return "A UF do emitente ainda não foi liberada para transmissão em produção."
+        if self.pilot_importers and str(draft.importer_id).lower() not in self.pilot_importers:
+            return "Emitente não habilitado para o piloto de transmissão em produção."
+        try:
+            self.client.endpoint(state, "authorization")
+        except SefazConfigurationError as exc:
+            return str(exc)
+        return None
 
     def _issuance(self, draft):
         return NfeIssuance.query.filter_by(
@@ -34,16 +55,18 @@ class SefazIssuanceService:
     def status(self, draft):
         issuance = self._issuance(draft)
         if not issuance:
-            return {"status": "not_signed", "enabled": self.enabled}
+            return {"status": "not_signed", "enabled": False}
         attempts = (NfeIssuanceAttempt.query.filter_by(nfe_issuance_id=issuance.id)
                     .order_by(NfeIssuanceAttempt.started_at.desc()).limit(12).all())
         authorized = NfeXmlVersion.query.filter_by(
             nfe_draft_id=draft.id, xml_type=NfeXmlType.AUTHORIZED.value,
         ).order_by(NfeXmlVersion.version_number.desc()).first()
         latest = attempts[0] if attempts else None
+        reason = self._blocked_reason(draft, (issuance.access_key or "")[:2]) if issuance.status == "signed" else None
         return {
             "id": str(issuance.id), "status": issuance.status,
-            "enabled": self.enabled, "access_key": issuance.access_key,
+            "enabled": self.enabled if issuance.status in {"processing", "submitted", "submission_pending"} else issuance.status == "signed" and reason is None,
+            "access_key": issuance.access_key,
             "receipt_number": issuance.receipt_number,
             "protocol_number": issuance.protocol_number,
             "rejection_code": issuance.rejection_code,
@@ -51,7 +74,7 @@ class SefazIssuanceService:
             "last_error": issuance.last_error_message,
             "last_response_code": latest.response_code if latest else None,
             "last_response_message": latest.response_message if latest else None,
-            "next_action": self._next_action(issuance, latest),
+            "next_action": reason or self._next_action(issuance, latest),
             "authorized_xml_version_id": str(authorized.id) if authorized else None,
             "attempts": [{
                 "operation": str(getattr(a.operation, "value", a.operation)),
@@ -136,13 +159,16 @@ class SefazIssuanceService:
         if not issuance or issuance.status != "signed":
             raise SefazConfigurationError("A emissão não está assinada ou já teve uma tentativa de transmissão. Consulte a situação.")
         xml, key, state = self._signed(draft, issuance)
+        require_supported_state(state)
+        reason = self._blocked_reason(draft, state)
+        if reason:
+            raise SefazConfigurationError(reason)
         self.drafts.ensure_authorization_ready(draft)
         self.drafts.xml_signer.verify(xml.xml_content, expected_cnpj=issuance.certificate.issuer_cnpj)
         if not self.drafts.xsd_validator.validate(xml.xml_content, allow_unsigned=False).is_valid:
             raise SefazConfigurationError("O XML assinado não passou na validação XSD atual.")
         material = self._material(issuance)
         A1CertificateInspector().load(material, expected_cnpj=issuance.certificate.issuer_cnpj)
-        self.client.endpoint(state, "authorization")
         # Commit the intent before network I/O. A concurrent request cannot send again.
         changed = db.session.execute(update(NfeIssuance).where(
             NfeIssuance.id == issuance.id, NfeIssuance.status == "signed",
