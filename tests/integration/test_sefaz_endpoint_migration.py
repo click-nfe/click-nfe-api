@@ -21,3 +21,50 @@ def test_sefaz_migration_loads_all_production_authorizers(tmp_path):
         assert db.session.get(SefazEndpoint, "35").authorizer == "SP"
         assert db.session.get(SefazEndpoint, "23").authorizer == "SVRS"
         assert db.session.get(SefazEndpoint, "21").authorizer == "SVAN"
+
+
+def test_new_catalog_resolves_26_states_and_retains_production_rows(tmp_path):
+    from urllib.parse import urlsplit
+    from flask_migrate import downgrade, stamp
+    from app.services.nfe_sefaz import HomologationClient, SefazClient, SefazConfigurationError
+    from app.models.sefaz_endpoint import SefazAuthorizerServices
+    import pytest
+
+    class Config:
+        TESTING = True
+        SECRET_KEY = "catalog-test"
+        SQLALCHEMY_DATABASE_URI = f"sqlite:///{tmp_path / 'catalog.db'}"
+        SQLALCHEMY_TRACK_MODIFICATIONS = False
+
+    app = create_app(Config)
+    with app.app_context():
+        upgrade(revision="e62a7b9c104d")
+        # Test this migration independently: the unrelated CIF revision uses PostgreSQL ALTER DEFAULT.
+        stamp(revision="91c45e62a83f")
+        # A local production adjustment must not be overwritten by the new seed.
+        row = db.session.get(SefazEndpoint, "35")
+        row.receipt_url = "https://sp.example.invalid/local"
+        db.session.commit()
+        upgrade(revision="634d29af41ce")
+        opts = {"NFE_SEFAZ_PRODUCTION_ENDPOINTS_JSON": '{"35":{"authorization":"https://prod.example.invalid/override"}}'}
+        prod, hom = SefazClient.from_config(opts), HomologationClient.from_config(opts)
+        assert len(prod.endpoints) == 27 and set(hom.endpoints) == set(prod.endpoints) - {"41"}
+        assert prod.endpoint("35", "receipt") == "https://sp.example.invalid/local"
+        assert prod.endpoint("35", "authorization") == "https://prod.example.invalid/override"
+        assert db.session.query(SefazAuthorizerServices).count() == 11
+        assert hom.endpoint("35", "authorization") == "https://homologacao.nfe.fazenda.sp.gov.br/ws/nfeautorizacao4.asmx"
+        assert hom.endpoint("42", "authorization") == "https://nfe-homologacao.svrs.rs.gov.br/ws/NfeAutorizacao/NFeAutorizacao4.asmx"
+        assert hom.endpoint("23", "receipt") == hom.endpoint("42", "receipt")
+        assert "hom.sefazvirtual.fazenda.gov.br" in hom.endpoint("21", "protocol")
+        for state in hom.endpoints:
+            for op in ("authorization", "receipt", "protocol", "status"):
+                assert urlsplit(hom.endpoint(state, op)).scheme == "https"
+                assert urlsplit(hom.endpoint(state, op)).hostname != urlsplit(prod.endpoint(state, "protocol")).hostname
+        with pytest.raises(SefazConfigurationError):
+            hom.endpoint("41", "authorization")
+        result = app.test_cli_runner().invoke(args=["sefaz", "catalogo"])
+        assert result.exit_code == 0, result.exception
+        assert "SC (42) · SVRS" in result.output and "SP (35) · SP" in result.output
+        assert "PR (41): novos envios bloqueados" in result.output
+        downgrade(revision="91c45e62a83f")
+        assert db.session.get(SefazEndpoint, "35").receipt_url == "https://sp.example.invalid/local"
