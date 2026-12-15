@@ -11,6 +11,7 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import padding
 from lxml import etree
 
+from app.cnpj import normalize_cnpj
 from app.services.fiscal_certificate import (
     A1CertificateInspector,
     CertificateMaterial,
@@ -61,18 +62,7 @@ class NfeXmlSigner:
     ) -> NfeXmlSignatureResult:
         root = self._parse(xml_content)
         inf_nfe = self._inf_nfe(root)
-        identifier = str(inf_nfe.get("Id") or "")
-        if not re.fullmatch(r"NFe[0-9]{44}", identifier):
-            raise NfeXmlSignatureError(
-                "O atributo Id de infNFe deve conter NFe seguido da chave de 44 dígitos."
-            )
-        issuer_cnpj = root.findtext(
-            f".//{{{self.NFE_NS}}}emit/{{{self.NFE_NS}}}CNPJ"
-        )
-        if self._digits(issuer_cnpj) != self._digits(expected_cnpj):
-            raise NfeXmlSignatureError(
-                "O CNPJ do XML não corresponde ao emitente esperado."
-            )
+        identifier = self._validate_issuer(inf_nfe, expected_cnpj)
         if root.find(f"{{{self.DS_NS}}}Signature") is not None:
             raise NfeXmlSignatureError(
                 "A versão XML informada já contém uma assinatura."
@@ -123,6 +113,7 @@ class NfeXmlSigner:
     ) -> None:
         root = self._parse(signed_xml)
         inf_nfe = self._inf_nfe(root)
+        self._validate_issuer(inf_nfe, expected_cnpj)
         signature = root.find(f"{{{self.DS_NS}}}Signature")
         if signature is None:
             raise NfeXmlSignatureError(
@@ -169,7 +160,7 @@ class NfeXmlSigner:
             certificate_cnpj = self.certificate_inspector.extract_cnpj(
                 certificate
             )
-            if certificate_cnpj != self._digits(expected_cnpj):
+            if not self.certificate_inspector.matches_issuer(certificate_cnpj, expected_cnpj):
                 raise NfeXmlSignatureError(
                     "O certificado embutido não pertence ao emitente."
                 )
@@ -308,10 +299,21 @@ class NfeXmlSigner:
     def _sha256(value: str) -> str:
         return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
-    @staticmethod
-    def _digits(value: str | None) -> str:
-        return "".join(
-            character
-            for character in str(value or "")
-            if character.isdigit()
-        )
+    def _validate_issuer(self, inf_nfe: etree._Element, expected_cnpj: str) -> str:
+        identifier = str(inf_nfe.get("Id") or "")
+        if not re.fullmatch(r"NFe[0-9]{44}", identifier):
+            raise NfeXmlSignatureError(
+                "O atributo Id de infNFe deve conter NFe seguido da chave de 44 dígitos."
+            )
+        expected = normalize_cnpj(expected_cnpj)
+        issuer = inf_nfe.findtext(f"{{{self.NFE_NS}}}emit/{{{self.NFE_NS}}}CNPJ")
+        if issuer != expected:
+            raise NfeXmlSignatureError(
+                "O CNPJ do XML não corresponde ao emitente esperado."
+            )
+        # Chave: cUF (2), AAMM (4), CNPJ do estabelecimento (14), ...
+        if identifier.removeprefix("NFe")[6:20] != expected:
+            raise NfeXmlSignatureError(
+                "O CNPJ da chave de acesso não corresponde ao emitente esperado."
+            )
+        return identifier

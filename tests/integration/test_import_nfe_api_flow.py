@@ -165,7 +165,8 @@ def test_duimp_fetch_failure_retains_diagnostic_after_rollback(
         assert log.response_payload is None
 
 
-def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api):
+@pytest.mark.parametrize("holder", ["00000000000191", "00000000000272"])
+def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder):
     client, headers, importer_id = api
 
     profile = client.put(
@@ -434,6 +435,9 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api):
     assert replacement_xsd_response.status_code == 200
     assert replacement_xsd_response.get_json()["xsd_valid"] is True
 
+    client.application.config["NFE_CERTIFICATE_VAULT"] = StaticCertificateVault(
+        certificate_material(holder)
+    )
     certificate_response = client.post(
         f"/clients/{importer_id}/fiscal-certificates",
         headers=headers,
@@ -462,6 +466,7 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api):
     )
     assert validation_response.status_code == 200
     assert validation_response.get_json()["valid"] is True
+    assert validation_response.get_json()["certificate_cnpj"] == holder
     assert (
         validation_response.get_json()["issuer_cnpj"]
         == "00000000000191"

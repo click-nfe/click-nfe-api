@@ -5,6 +5,7 @@ from typing import Any
 
 from sqlalchemy.exc import IntegrityError
 
+from app.cnpj import normalize_cnpj
 from app.extensions import db
 from app.models import Client, ClientFiscalProfile
 from app.models.import_process import FiscalEnvironment
@@ -93,7 +94,7 @@ class FiscalCertificateRegistry:
             status=FiscalCertificateStatus.PENDING_VALIDATION.value,
             certificate_ref=certificate_ref,
             password_ref=password_ref,
-            issuer_cnpj=self._digits(profile.cnpj),
+            issuer_cnpj=normalize_cnpj(profile.cnpj),
             is_active=False,
             created_by_user_id=getattr(self.current_user, "id", None),
             created_at=now,
@@ -272,6 +273,7 @@ class FiscalCertificateRegistry:
     def _apply_metadata(self, row: FiscalCertificate, loaded) -> None:
         now = datetime.utcnow()
         row.certificate_fingerprint_sha256 = loaded.fingerprint_sha256
+        row.certificate_cnpj = loaded.certificate_cnpj
         row.certificate_serial_number = loaded.serial_number
         row.subject_name = loaded.subject_name
         row.valid_from = loaded.valid_from.replace(tzinfo=None)
@@ -340,6 +342,7 @@ class FiscalCertificateRegistry:
             "provider": value(row.provider),
             "status": value(row.status),
             "issuer_cnpj": row.issuer_cnpj,
+            "certificate_cnpj": row.certificate_cnpj,
             "certificate_fingerprint_sha256": (
                 row.certificate_fingerprint_sha256
             ),
@@ -372,11 +375,3 @@ class FiscalCertificateRegistry:
             return enum_class(str(raw_value)).value
         except ValueError as exc:
             raise FiscalCertificateError(message) from exc
-
-    @staticmethod
-    def _digits(value: str) -> str:
-        return "".join(
-            character
-            for character in str(value or "")
-            if character.isdigit()
-        )
