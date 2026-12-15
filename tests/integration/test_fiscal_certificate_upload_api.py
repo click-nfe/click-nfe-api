@@ -133,7 +133,8 @@ def test_production_rejects_ephemeral_certificate_upload(api):
     assert not certificate_dir.exists()
 
 
-def test_production_upload_uses_persistent_storage_and_can_activate(api):
+@pytest.mark.parametrize("holder", ["00000000000191", "00000000000272"])
+def test_production_upload_uses_persistent_storage_and_can_activate(api, holder):
     client, headers, client_id, certificate_dir = api
     secrets, storage = SecretClient(), StorageClient()
     vault = GcpCloudStorageCertificateVault(
@@ -148,7 +149,7 @@ def test_production_upload_uses_persistent_storage_and_can_activate(api):
         NFE_CERTIFICATE_UPLOAD_STORE=vault,
         NFE_CERTIFICATE_VAULT=DefaultCertificateVault(cloud_storage_vault=vault),
     )
-    response = _upload(client, headers, client_id, certificate_material("00000000000191"))
+    response = _upload(client, headers, client_id, certificate_material(holder))
     assert response.status_code == 201
     record = response.get_json()
     assert record["provider"] == "gcp_cloud_storage"
@@ -159,6 +160,9 @@ def test_production_upload_uses_persistent_storage_and_can_activate(api):
     )
     assert activated.status_code == 200
     assert activated.get_json()["is_active"] is True
+    listed = client.get(f"/clients/{client_id}/fiscal-certificates", headers=headers)
+    assert listed.get_json()[0]["issuer_cnpj"] == "00000000000191"
+    assert listed.get_json()[0]["certificate_cnpj"] == holder
 
 
 def test_upload_validates_encrypts_and_registers_a1(api):
@@ -217,9 +221,10 @@ def test_upload_rejects_wrong_password_without_persisting_files(api):
     assert list(certificate_dir.rglob("*.enc")) == []
 
 
-def test_upload_rejects_certificate_from_another_cnpj(api):
+@pytest.mark.parametrize("holder", ["11222333000181", "00000000000273"])
+def test_upload_rejects_other_company_or_invalid_check_digits(api, holder):
     client, headers, client_id, certificate_dir = api
-    material = certificate_material("11111111000191")
+    material = certificate_material(holder)
 
     response = _upload(client, headers, client_id, material)
 

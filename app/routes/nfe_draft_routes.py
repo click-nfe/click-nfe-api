@@ -608,6 +608,7 @@ def sign_nfe_xml_version(draft_id: str, xml_version_id: str):
                 "certificate": {
                     "id": str(certificate.id),
                     "issuer_cnpj": certificate.issuer_cnpj,
+                    "certificate_cnpj": certificate.certificate_cnpj,
                     "fingerprint_sha256": (
                         certificate.certificate_fingerprint_sha256
                     ),

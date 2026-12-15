@@ -38,6 +38,37 @@ def test_signs_verifies_and_validates_nfe_with_a1_certificate():
     assert xsd.errors == []
 
 
+@pytest.mark.parametrize("holder", ["00000000000191", "00000000000272"])
+def test_branch_keeps_its_cnpj_and_key_with_another_establishments_certificate(holder):
+    branch = "00000000000868"
+    data = payload()
+    data["issuer"]["cnpj"] = branch
+    data["document"]["check_digit"] = "3"
+    key = "41260700000000000868550010000144221763362373"
+    xml = NfeXmlBuilder().build(data, access_key=key)
+    signer = NfeXmlSigner()
+    result = signer.sign(
+        xml, material=certificate_material(holder), expected_cnpj="00.000.000/0008-68"
+    )
+    assert result.certificate.certificate_cnpj == holder
+    assert f'Id="NFe{key}"' in result.signed_xml
+    assert f"<CNPJ>{branch}</CNPJ>" in result.signed_xml
+    assert NfeXsdValidator().validate(result.signed_xml).is_valid
+    signer.verify(result.signed_xml, expected_cnpj=branch)
+    with pytest.raises(NfeXmlSignatureError, match="CNPJ do XML"):
+        signer.verify(result.signed_xml, expected_cnpj=holder)
+
+
+def test_rejects_key_of_another_establishment_of_same_company():
+    xml = unsigned_xml().replace("NFe41260700000000000191", "NFe41260700000000000868")
+    with pytest.raises(NfeXmlSignatureError, match="CNPJ da chave"):
+        NfeXmlSigner().sign(
+            xml,
+            material=certificate_material("00000000000868"),
+            expected_cnpj="00000000000191",
+        )
+
+
 def test_rejects_certificate_from_another_cnpj():
     with pytest.raises(
         FiscalCertificateError,
@@ -45,7 +76,7 @@ def test_rejects_certificate_from_another_cnpj():
     ):
         NfeXmlSigner().sign(
             unsigned_xml(),
-            material=certificate_material("11111111000191"),
+            material=certificate_material("11222333000181"),
             expected_cnpj="00000000000191",
         )
 

@@ -18,6 +18,8 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from cryptography.hazmat.primitives.serialization import pkcs12
 from cryptography.x509.oid import NameOID, ObjectIdentifier
 
+from app.cnpj import is_valid_cnpj, normalize_cnpj
+
 
 class FiscalCertificateError(ValueError):
     """Falha segura ao resolver ou validar um certificado fiscal A1."""
@@ -33,7 +35,7 @@ class CertificateMaterial:
 class LoadedA1Certificate:
     private_key: rsa.RSAPrivateKey
     certificate: x509.Certificate
-    issuer_cnpj: str
+    certificate_cnpj: str
     fingerprint_sha256: str
     serial_number: str
     subject_name: str
@@ -527,10 +529,10 @@ class A1CertificateInspector:
         expected_cnpj: str,
         at: datetime | None = None,
     ) -> LoadedA1Certificate:
-        expected = self._digits(expected_cnpj)
-        if len(expected) != 14:
+        expected = normalize_cnpj(expected_cnpj)
+        if not expected.isdigit() or not is_valid_cnpj(expected):
             raise FiscalCertificateError(
-                "O CNPJ esperado para o certificado deve conter 14 dígitos."
+                "O CNPJ do emitente deve ser válido e conter 14 dígitos."
             )
         try:
             private_key, certificate, _ = (
@@ -552,10 +554,11 @@ class A1CertificateInspector:
                 "A NF-e exige uma chave privada RSA no certificado A1."
             )
 
-        issuer_cnpj = self.extract_cnpj(certificate)
-        if issuer_cnpj != expected:
+        certificate_cnpj = self.extract_cnpj(certificate)
+        if not self.matches_issuer(certificate_cnpj, expected):
             raise FiscalCertificateError(
-                "O CNPJ do certificado A1 não corresponde ao emitente da NF-e."
+                "O CNPJ do certificado A1 não corresponde ao emitente da NF-e. "
+                "Use um e-CNPJ válido da mesma empresa (os 8 primeiros dígitos devem coincidir)."
             )
 
         now = at or datetime.now(timezone.utc)
@@ -586,7 +589,7 @@ class A1CertificateInspector:
         return LoadedA1Certificate(
             private_key=private_key,
             certificate=certificate,
-            issuer_cnpj=issuer_cnpj,
+            certificate_cnpj=certificate_cnpj,
             fingerprint_sha256=certificate.fingerprint(
                 hashes.SHA256()
             ).hex(),
@@ -630,5 +633,12 @@ class A1CertificateInspector:
         )
 
     @staticmethod
-    def _digits(value: str) -> str:
-        return "".join(character for character in str(value or "") if character.isdigit())
+    def matches_issuer(certificate_cnpj: str, expected_cnpj: str) -> bool:
+        """Apenas o titular do A1 pode ser outro estabelecimento da empresa."""
+        holder = normalize_cnpj(certificate_cnpj)
+        issuer = normalize_cnpj(expected_cnpj)
+        return (
+            holder.isdigit() and is_valid_cnpj(holder)
+            and issuer.isdigit() and is_valid_cnpj(issuer)
+            and holder[:8] == issuer[:8]
+        )
