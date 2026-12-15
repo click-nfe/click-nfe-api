@@ -288,8 +288,15 @@ class NfeXmlSigner:
 
     @staticmethod
     def _canonicalize(element: etree._Element) -> bytes:
+        # Materialize the in-scope namespaces on the subtree root. libxml2's
+        # subtree C14N can otherwise inject xmlns="" on descendants that inherit
+        # the default namespace. A full document pass also keeps C14N inclusive.
+        fragment = etree.fromstring(
+            etree.tostring(element, encoding="UTF-8", with_tail=False),
+            parser=etree.XMLParser(resolve_entities=False, load_dtd=False, no_network=True),
+        )
         return etree.tostring(
-            element,
+            fragment,
             method="c14n",
             exclusive=False,
             with_comments=False,

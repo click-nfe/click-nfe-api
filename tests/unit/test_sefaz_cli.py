@@ -5,7 +5,8 @@ from flask import Flask
 from lxml import etree
 
 from app import sefaz_cli as pilot
-from app.services.nfe_sefaz import NS, SefazClient, signed_identity, SefazConfigurationError
+from app.services.nfe_sefaz import NS, SOAP, SefazClient, signed_identity, SefazConfigurationError
+from app.services.nfe_xml_signer import NfeXmlSigner
 from app.services.nfe_xml_builder import NfeXmlBuilder
 from tests.helpers import certificate_material
 from tests.unit.test_nfe_xml_builder import payload
@@ -54,6 +55,16 @@ def test_pilot_round_trip_and_guards(tmp_path, monkeypatch, uf, cuf, host):
         assert key.encode() in data
         if not calls:
             assert url.endswith("/nfeautorizacao4.asmx") and b"<indSinc>1</indSinc>" in data
+            envelope = etree.fromstring(data)
+            assert envelope.tag == f"{{{SOAP}}}Envelope"
+            nfe = envelope.find(
+                f"./{{{SOAP}}}Body/{{{NS}/wsdl/NFeAutorizacao4}}nfeDadosMsg/"
+                f"{{{NS}}}enviNFe/{{{NS}}}NFe"
+            )
+            assert nfe is not None and nfe.nsmap == {None: NS}
+            NfeXmlSigner().verify(
+                etree.tostring(nfe, encoding="unicode"), expected_cnpj="00000000000191",
+            )
             tag, code = "retEnviNFe", "104"
         else:
             assert url.endswith("/nfeconsultaprotocolo4.asmx") and b"<tpAmb>2</tpAmb>" in data
