@@ -1,0 +1,210 @@
+"""Ensaio técnico isolado da etapa 9: não grava emissões nem reserva numeração."""
+from datetime import datetime
+from pathlib import Path
+import os
+from types import SimpleNamespace
+
+import click
+from flask import current_app
+from flask.cli import AppGroup
+from lxml import etree
+
+from app.services.fiscal_certificate import certificate_vault_from_config
+from app.services.fiscal_certificate_registry import FiscalCertificateRegistry
+from app.services.nfe_access_key_service import NfeAccessKeyService
+from app.models.sefaz_endpoint import SefazEndpoint, SefazAuthorizerServices
+from app.services.nfe_sefaz import (NS, HomologationClient, SefazClient, SefazTransportError,
+                                    require_supported_state, signed_identity, allowed_production_states)
+from app.services.nfe_xml_signer import NfeXmlSigner
+from app.services.nfe_xsd_validator import NfeXsdValidator
+
+cli = AppGroup("sefaz", help="Consulta o catálogo e testa a NF-e modelo 55 em homologação.")
+HOM_NAME = "NF-E EMITIDA EM AMBIENTE DE HOMOLOGACAO - SEM VALOR FISCAL"
+N = "{%s}" % NS
+
+
+def _root(xml):
+    return etree.fromstring(xml.encode(), etree.XMLParser(resolve_entities=False, load_dtd=False, no_network=True))
+
+
+def test_copy(source, series, number):
+    root = _root(source)
+    if root.tag != N + "NFe" or root.find("{http://www.w3.org/2000/09/xmldsig#}Signature") is not None:
+        raise ValueError("Use o XML individual não assinado da etapa 7.")
+    _, uf, _ = signed_identity(source)
+    inf = root.find(N + "infNFe")
+    ide = inf.find(N + "ide")
+    emit = inf.find(N + "emit")
+    require_supported_state(uf)
+    if ide.findtext(N + "mod") != "55" or ide.findtext(N + "tpEmis") != "1":
+        raise ValueError("O ensaio exige NF-e modelo 55 e emissão normal.")
+    if (int(ide.findtext(N + "serie")), int(ide.findtext(N + "nNF"))) == (series, number):
+        raise ValueError("Use série ou número de teste distinto do XML de origem.")
+    zone = datetime.fromisoformat(ide.findtext(N + "dhEmi")).tzinfo
+    if zone is None:
+        raise ValueError("dhEmi sem fuso horário.")
+    now = datetime.now(zone).replace(microsecond=0)
+    cnpj = emit.findtext(N + "CNPJ")
+    service = NfeAccessKeyService()
+    cnf = service.generate_cnf()
+    base = f"{uf}{now:%y%m}{cnpj}55{series:03d}{number:09d}1{cnf}"
+    dv = service.calculate_check_digit(base)
+    for tag, value in {"tpAmb": "2", "serie": str(series), "nNF": str(number), "cNF": cnf,
+                       "cDV": dv, "dhEmi": now.isoformat()}.items():
+        ide.find(N + tag).text = value
+    if ide.find(N + "dhSaiEnt") is not None:
+        ide.find(N + "dhSaiEnt").text = now.isoformat()
+    inf.set("Id", "NFe" + base + dv)
+    inf.find(f"{N}dest/{N}xNome").text = HOM_NAME
+    return etree.tostring(root, encoding="unicode")
+
+
+def _credential(org, client):
+    vault = certificate_vault_from_config(current_app.config)
+    cert = FiscalCertificateRegistry(current_user=SimpleNamespace(organization_id=org), vault=vault).active_for(
+        client_id=client, environment="production")
+    return cert.issuer_cnpj, vault.resolve(provider=getattr(cert.provider, "value", cert.provider),
+                                          certificate_ref=cert.certificate_ref, password_ref=cert.password_ref)
+
+
+def _validate(xml, unsigned=False):
+    result = NfeXsdValidator(schema_path=current_app.config.get("NFE_XSD_PATH")).validate(xml, allow_unsigned=unsigned)
+    if not result.is_valid:
+        raise click.ClickException(f"XML inválido no XSD: {result.errors[:2]}")
+
+
+def _exclusive(path, content):
+    try:
+        with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w", encoding="utf-8") as out:
+            out.write(content)
+    except FileExistsError:
+        raise click.ClickException(f"{path.name} já existe. Não foi sobrescrito ou reenviado.")
+
+
+def scoped(fn):
+    return click.option("--cliente", required=True, type=click.UUID)(
+        click.option("--org", required=True, type=click.UUID)(fn))
+
+
+@cli.command("preparar")
+@scoped
+@click.argument("origem", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.argument("saida", type=click.Path(dir_okay=False, path_type=Path))
+@click.option("--serie", required=True, type=click.IntRange(0, 999))
+@click.option("--numero", required=True, type=click.IntRange(1, 999999999))
+def preparar(org, cliente, origem, saida, serie, numero):
+    """Cria uma cópia assinada de homologação; não envia nada."""
+    source = origem.read_text(encoding="utf-8")
+    _validate(source, unsigned=True)
+    try:
+        xml = test_copy(source, serie, numero)
+        owner, material = _credential(org, cliente)
+        signed = NfeXmlSigner().sign(xml, material=material, expected_cnpj=owner).signed_xml
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    _validate(signed)
+    _exclusive(saida, signed)
+    click.echo("Cópia de homologação assinada e validada; nenhum envio realizado.")
+
+
+def _call(org, client, path, *, send):
+    if send and not current_app.config.get("NFE_SEFAZ_HOMOLOGATION_ENABLED"):
+        raise click.ClickException("Habilite NFE_SEFAZ_HOMOLOGATION_ENABLED somente no ambiente de ensaio.")
+    signed = path.read_text(encoding="utf-8")
+    try:
+        key, uf, _ = signed_identity(signed, expected_environment="2")
+        require_supported_state(uf)
+        owner, material = _credential(org, client)
+        NfeXmlSigner().verify(signed, expected_cnpj=owner)
+        _validate(signed)
+        service = HomologationClient.from_config(current_app.config)
+        service.endpoint(uf, "authorization" if send else "protocol")
+        if send:
+            _exclusive(path.with_name(f"{key}.envio"), "Homologação: envio iniciado; consulte pela chave.\n")
+            result = service.authorize(signed, material)
+        else:
+            result = service.query_protocol(key, uf, material)
+    except (ValueError, SefazTransportError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"HOMOLOGAÇÃO cUF {uf} · chave {key} · cStat {result.code} · {result.message} · protocolo {result.protocol or 'ausente'}")
+    if result.code not in {"100", "150"}:
+        raise click.ClickException("Autorização de teste não confirmada.")
+
+
+@cli.command("enviar")
+@scoped
+@click.argument("xml", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+def enviar(org, cliente, xml):
+    """Envia a cópia somente ao autorizador de homologação da UF."""
+    _call(org, cliente, xml, send=True)
+
+
+@cli.command("consultar")
+@scoped
+@click.argument("xml", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+def consultar(org, cliente, xml):
+    """Consulta a chave de teste, sem reenviar o XML."""
+    _call(org, cliente, xml, send=False)
+
+
+@cli.command("catalogo")
+@click.option("--uf", type=click.Choice(sorted(NfeAccessKeyService.UF_CODE_MAP), case_sensitive=False))
+def catalogo(uf):
+    """Mostra as rotas configuradas e os bloqueios de novos envios, sem acessar a SEFAZ."""
+    config = current_app.config
+    production = SefazClient.from_config(config)
+    hom = HomologationClient.from_config(config)
+    allowed = allowed_production_states(config.get("NFE_SEFAZ_PRODUCTION_UFS", ""))
+    query = SefazEndpoint.query
+    if uf:
+        query = query.filter_by(uf=uf.upper())
+    rows = query.order_by(SefazEndpoint.uf).all()
+    expected = {uf.upper()} if uf else set(NfeAccessKeyService.UF_CODE_MAP)
+    issues = [f"{state}: cadastro ausente." for state in sorted(expected - {row.uf for row in rows})]
+    for row in rows:
+        state = row.cuf
+        if state == "41":
+            click.echo("PR (41): novos envios bloqueados até a liberação estadual.")
+            continue
+        released = config.get("NFE_SEFAZ_TRANSMISSION_ENABLED") and state in allowed
+        click.echo(f"{row.uf} ({state}) · {row.authorizer} · produção: "
+                   f"{'habilitada por UF' if released and row.active else 'bloqueada'}")
+        if not row.active:
+            click.echo("  rota inativa")
+            continue
+        for label, client in (("homologação", hom), ("produção", production)):
+            try:
+                urls = [client.endpoint(state, op) for op in ("authorization", "receipt", "protocol")]
+                click.echo(f"  {label}: " + " | ".join(urls))
+            except ValueError as exc:
+                issues.append(f"{row.uf} ({label}): {exc}")
+    if issues:
+        raise click.ClickException("Confira o catálogo: " + "; ".join(issues))
+
+
+@cli.command("status")
+@scoped
+@click.option("--uf", required=True, type=click.Choice(sorted(NfeAccessKeyService.UF_CODE_MAP), case_sensitive=False))
+@click.option("--ambiente", type=click.Choice(["homologacao", "producao"]), default="homologacao", show_default=True)
+def status(org, cliente, uf, ambiente):
+    """Consulta NFeStatusServico4 usando A1. Não cria nem envia notas."""
+    state = NfeAccessKeyService.UF_CODE_MAP[uf.upper()]
+    try:
+        require_supported_state(state)
+        if ambiente == "homologacao":
+            client = HomologationClient.from_config(current_app.config)
+        else:
+            row = SefazEndpoint.query.filter_by(cuf=state, active=True).first()
+            authorizer = SefazAuthorizerServices.query.filter_by(authorizer=row.authorizer).first() if row else None
+            if not authorizer:
+                raise ValueError("Autorizador não configurado para esta UF.")
+            client = SefazClient({state: {"status": authorizer.production_status_url}},
+                                 timeout=float(current_app.config.get("NFE_SEFAZ_TIMEOUT_SECONDS", 20)))
+        client.endpoint(state, "status")
+        _, material = _credential(org, cliente)
+        result = client.service_status(state, material)
+    except (ValueError, SefazTransportError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"{uf.upper()} · {ambiente} · cStat {result.code} · {result.message}")
+    if result.code != "107":
+        raise click.ClickException("Autorizador não confirmou serviço em operação.")

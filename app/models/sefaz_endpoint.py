@@ -16,3 +16,15 @@ class SefazEndpoint(Base):
     protocol_url = Column(String(500), nullable=False)
     active = Column(Boolean, nullable=False, default=True)
     updated_at = Column(DateTime, nullable=False)
+
+
+class SefazAuthorizerServices(Base):
+    """Official test routes and read-only status service, shared by issuer UFs."""
+    __tablename__ = "sefaz_authorizer_services"
+
+    authorizer = Column(String(8), primary_key=True)
+    hom_authorization_url = Column(String(500), nullable=False)
+    hom_receipt_url = Column(String(500), nullable=False)
+    hom_protocol_url = Column(String(500), nullable=False)
+    hom_status_url = Column(String(500), nullable=False)
+    production_status_url = Column(String(500), nullable=False)

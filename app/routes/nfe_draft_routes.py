@@ -81,6 +81,8 @@ def _sefaz_service():
     return SefazIssuanceService(
         _service(), config.get("NFE_SEFAZ_CLIENT") or SefazClient.from_config(config),
         enabled=config.get("NFE_SEFAZ_TRANSMISSION_ENABLED", False),
+        production_ufs=config.get("NFE_SEFAZ_PRODUCTION_UFS", ""),
+        pilot_importers=config.get("NFE_SEFAZ_PILOT_IMPORTER_IDS", ""),
     )
 
 

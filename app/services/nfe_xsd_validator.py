@@ -8,6 +8,8 @@ from typing import Any
 
 from lxml import etree
 
+from app.services.nfe_xml_text import TEXT_FIELDS
+
 
 class NfeXsdConfigurationError(RuntimeError):
     pass
@@ -96,11 +98,33 @@ class NfeXsdValidator:
                 "domain": error.domain_name,
                 "type": error.type_name,
                 "level": error.level_name,
-                "message": error.message,
+                "message": self._validation_message(error, document),
             }
             for error in schema.error_log
         ]
         return self._result(is_valid, errors)
+
+    @staticmethod
+    def _validation_message(error, document: etree._ElementTree) -> str:
+        if error.type_name != "SCHEMAV_CVC_PATTERN_VALID" or not error.path:
+            return error.message
+        try:
+            nodes = document.xpath(error.path)
+        except etree.XPathError:
+            return error.message
+        if len(nodes) != 1 or not isinstance(nodes[0], etree._Element):
+            return error.message
+        node = nodes[0]
+        tag = etree.QName(node).localname
+        if tag not in TEXT_FIELDS:
+            return error.message
+        invalid = next((ch for ch in node.text or "" if not " " <= ch <= "ÿ"), None)
+        if invalid is None:
+            return error.message
+        return (
+            f"{TEXT_FIELDS[tag]} ({tag}): caractere não permitido na NF-e "
+            f"({invalid!r}, U+{ord(invalid):04X}). Corrija o texto e gere o XML novamente."
+        )
 
     def _schema(self) -> etree.XMLSchema:
         resolved_path = self.schema_path.expanduser().resolve()

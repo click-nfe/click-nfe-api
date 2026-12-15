@@ -166,7 +166,12 @@ def test_duimp_fetch_failure_retains_diagnostic_after_rollback(
 
 
 @pytest.mark.parametrize("holder", ["00000000000191", "00000000000272"])
-def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder):
+@pytest.mark.parametrize(
+    "uf, cuf, direct_reply",
+    [("SP", "35", False), ("SP", "35", True), ("SC", "42", True)],
+    ids=["sp-timeout-consulta", "sp-autorizacao-sincrona", "sc-autorizacao-sincrona"],
+)
+def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cuf, direct_reply):
     client, headers, importer_id = api
 
     profile = client.put(
@@ -180,9 +185,9 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder):
             "street": "Rua de Teste",
             "number": "100",
             "district": "Centro",
-            "city_code": "4106902",
-            "city_name": "Curitiba",
-            "state": "PR",
+            "city_code": "4208203" if uf == "SC" else "3550308",
+            "city_name": "Itajaí" if uf == "SC" else "São Paulo",
+            "state": uf,
             "zip_code": "80000000",
             "country_code": "1058",
             "country_name": "Brasil",
@@ -518,6 +523,10 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder):
     assert "<Signature" in signed_version["xml_content"]
     assert "<X509Certificate>" in signed_version["xml_content"]
 
+    blocked = client.post(f"/nfe-drafts/{draft_id}/generate-xml", headers=headers, json={})
+    assert blocked.status_code == 400
+    assert "não pode mais ser alterado" in blocked.get_json()["message"]
+
     replay_response = client.post(
         f"/nfe-drafts/{draft_id}/xml-versions/{xml_version_id}/sign",
         headers=headers,
@@ -606,36 +615,56 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder):
         queries = 0
 
         def endpoint(self, state, operation):
-            assert state == "41"
+            assert state == cuf
             return f"https://sefaz.example.invalid/{operation}"
 
         def authorize(self, signed_xml, material):
             self.posts += 1
             assert key in signed_xml and material.pkcs12_bytes
+            if direct_reply:
+                from app.services.nfe_sefaz import parse_reply
+                body = f'<retEnviNFe xmlns="{NS}"><tpAmb>1</tpAmb><cStat>104</cStat>{protocol_xml}</retEnviNFe>'
+                return parse_reply(body.encode(), key, kind="authorization")
             raise SefazTransportError("Resultado incerto")
 
         def query_protocol(self, queried_key, state, material):
             self.queries += 1
-            assert queried_key == key and state == "41"
+            assert queried_key == key and state == cuf
             return SefazReply(code="100", message="Autorizado", protocol="141260000000001",
                               access_key=key, environment="1", protocol_xml=protocol_xml)
 
     fake = FakeSefaz()
     client.application.config.update(NFE_SEFAZ_TRANSMISSION_ENABLED=True, NFE_SEFAZ_CLIENT=fake)
-    uncertain = client.post(f"/nfe-drafts/{draft_id}/sefaz/transmit", headers=headers)
-    assert uncertain.status_code == 503, uncertain.get_json()
-    assert uncertain.get_json()["status"]["status"] == "processing"
-    assert "não retransmita" in uncertain.get_json()["status"]["next_action"]
+    client.application.config["NFE_SEFAZ_PILOT_IMPORTER_IDS"] = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+    assert not client.get(f"/nfe-drafts/{draft_id}/sefaz", headers=headers).get_json()["enabled"]
+    assert client.post(f"/nfe-drafts/{draft_id}/sefaz/transmit", headers=headers).status_code == 400
+    assert fake.posts == 0
+    client.application.config["NFE_SEFAZ_PRODUCTION_UFS"] = "SC,SP"
+    assert client.post(f"/nfe-drafts/{draft_id}/sefaz/transmit", headers=headers).status_code == 400
+    assert fake.posts == 0
+    client.application.config["NFE_SEFAZ_PILOT_IMPORTER_IDS"] = str(importer_id)
+    outcome = client.post(f"/nfe-drafts/{draft_id}/sefaz/transmit", headers=headers)
+    if direct_reply:
+        assert outcome.status_code == 200 and outcome.get_json()["status"] == "authorized"
+        assert fake.queries == 0
+    else:
+        assert outcome.status_code == 503, outcome.get_json()
+        assert outcome.get_json()["status"]["status"] == "processing"
+        assert "não retransmita" in outcome.get_json()["status"]["next_action"]
+        assert client.post(f"/nfe-drafts/{draft_id}/sefaz/transmit", headers=headers).status_code == 400
+        assert fake.posts == 1
+        # Removing the UF and importer cannot strand an earlier attempt.
+        client.application.config["NFE_SEFAZ_PRODUCTION_UFS"] = ""
+        client.application.config["NFE_SEFAZ_PILOT_IMPORTER_IDS"] = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+        assert client.get(f"/nfe-drafts/{draft_id}/sefaz", headers=headers).get_json()["enabled"]
+        outcome = client.post(f"/nfe-drafts/{draft_id}/sefaz/reconcile", headers=headers)
+        assert outcome.status_code == 200 and fake.queries == 1
+    assert outcome.get_json()["status"] == "authorized"
+    assert outcome.get_json()["protocol_number"] == "141260000000001"
+    assert outcome.get_json()["last_response_code"] == "100"
+    assert "XML autorizado" in outcome.get_json()["next_action"]
     duplicate = client.post(f"/nfe-drafts/{draft_id}/sefaz/transmit", headers=headers)
-    assert duplicate.status_code == 400
-    assert fake.posts == 1
-    reconciled = client.post(f"/nfe-drafts/{draft_id}/sefaz/reconcile", headers=headers)
-    assert reconciled.status_code == 200, reconciled.get_json()
-    assert reconciled.get_json()["status"] == "authorized"
-    assert reconciled.get_json()["protocol_number"] == "141260000000001"
-    assert reconciled.get_json()["last_response_code"] == "100"
-    assert "XML autorizado" in reconciled.get_json()["next_action"]
-    assert fake.queries == 1
+    assert duplicate.status_code == 400 and fake.posts == 1
     authorized = client.get(f"/nfe-drafts/{draft_id}/sefaz/authorized-xml", headers=headers)
     assert authorized.status_code == 200
     assert b"nfeProc" in authorized.data and b"protNFe" in authorized.data
@@ -1446,7 +1475,7 @@ def test_api_uses_client_tax_rule_and_persisted_nfe_context(api):
     ]
 
 
-def test_document_plan_groups_exporters_and_reconciles_shared_costs(api):
+def test_document_plan_groups_exporters_and_reconciles_shared_costs(api, monkeypatch):
     client, headers, importer_id = api
 
     profile = client.put(
@@ -1454,6 +1483,7 @@ def test_document_plan_groups_exporters_and_reconciles_shared_costs(api):
         headers=headers,
         json={
             "legal_name": "Importadora Teste Ltda",
+            "trade_name": "Importadora – Filial",
             "cnpj": "00000000000191",
             "state_registration": "1234567890",
             "tax_regime": "3",
@@ -1802,17 +1832,40 @@ def test_document_plan_groups_exporters_and_reconciles_shared_costs(api):
     )
     assert sequence.status_code == 200, sequence.get_json()
 
-    xml_batch = client.post(
-        f"/import-processes/{process_id}/nfe-document-plan/generate-xmls",
-        headers=headers,
-        json={"duimp_snapshot_id": snapshot_id},
-    )
+    def generate_batch():
+        return client.post(
+            f"/import-processes/{process_id}/nfe-document-plan/generate-xmls",
+            headers=headers,
+            json={"duimp_snapshot_id": snapshot_id},
+        )
+
+    # Simula XMLs v1 persistidos antes da correção, sem editar os rascunhos.
+    with monkeypatch.context() as legacy:
+        legacy.setattr("app.services.nfe_xml_builder.xml_text", lambda tag, value: value)
+        failed = generate_batch().get_json()
+        assert not failed["all_valid"]
+        assert all("xFant" in item["xsd_errors"][0]["message"] for item in failed["results"])
+        assert generate_batch().get_json()["results"] == failed["results"]
+
+    xml_batch = generate_batch()
     assert xml_batch.status_code == 200, xml_batch.get_json()
     xml_body = xml_batch.get_json()
     assert len(xml_body["results"]) == 2
     assert xml_body["all_valid"] is True
     assert all(result.get("xml_version_id") for result in xml_body["results"]), xml_body
     xml_documents = xml_body["plan"]["documents"]
+    previous = {doc["id"]: doc["draft"] for doc in failed["plan"]["documents"]}
+    for doc in xml_documents:
+        old, new = previous[doc["id"]], doc["draft"]
+        assert old["latest_xml"]["version_number"] == 1
+        assert new["latest_xml"]["version_number"] == 2
+        assert all(old[k] == new[k] for k in ("id", "number", "series", "access_key"))
+        original = client.get(
+            f"/nfe-drafts/{old['id']}/xml-versions/{old['latest_xml']['id']}/download",
+            headers=headers,
+        )
+        assert "Importadora – Filial" in original.data.decode()
+    assert generate_batch().get_json()["results"] == xml_body["results"]
     assert len({document["draft"]["number"] for document in xml_documents}) == 2
     assert len({document["draft"]["access_key"] for document in xml_documents}) == 2
 

@@ -7,7 +7,7 @@ from tests.helpers import certificate_material
 from lxml import etree
 
 
-KEY = "41" + "1" * 42
+KEY = "35" + "1" * 42
 
 
 def test_status_guidance_for_duplicate_outage_and_rejection():
@@ -49,17 +49,75 @@ def test_soap_request_uses_signed_xml_and_tls_without_network():
             assert url == "https://sefaz.example.invalid/authorize"
             assert timeout == 5 and allow_redirects is False
             assert "nfeAutorizacaoLote" in headers["Content-Type"]
-            assert b"<indSinc>0</indSinc>" in data and KEY.encode() in data
-            assert etree.fromstring(data).find(f".//{{{NS}}}NFe") is not None
+            lot = etree.fromstring(data).find(f".//{{{NS}}}enviNFe")
+            assert lot.findtext(f"{{{NS}}}indSinc") == "1"
+            assert len(lot.findall(f"{{{NS}}}NFe")) == 1
+            assert lot.find(f"{{{NS}}}NFe/{{{NS}}}infNFe").get("Id") == "NFe" + KEY
             assert all(__import__("pathlib").Path(path).exists() for path in cert)
             return type("Response", (), {"status_code": 200, "content": (
-                f'<retEnviNFe xmlns="{NS}"><tpAmb>1</tpAmb><cStat>103</cStat>'
-                '<xMotivo>Lote recebido</xMotivo><infRec><nRec>141000000001234</nRec>'
-                '</infRec></retEnviNFe>').encode()})()
+                f'<retEnviNFe xmlns="{NS}"><tpAmb>1</tpAmb><cStat>104</cStat>'
+                f'<protNFe><infProt><tpAmb>1</tpAmb><chNFe>{KEY}</chNFe>'
+                '<cStat>100</cStat><nProt>135260000000001</nProt>'
+                '</infProt></protNFe></retEnviNFe>').encode()})()
 
     signed = (f'<NFe xmlns="{NS}"><infNFe Id="NFe{KEY}"><ide>'
-              '<cUF>41</cUF><tpAmb>1</tpAmb></ide></infNFe></NFe>')
-    client = SefazClient({"41": {"authorization": "https://sefaz.example.invalid/authorize"}},
+              '<cUF>35</cUF><tpAmb>1</tpAmb></ide><emit><enderEmit><UF>SP</UF></enderEmit></emit></infNFe></NFe>')
+    client = SefazClient({"35": {"authorization": "https://sefaz.example.invalid/authorize"}},
                          session=Session(), timeout=5)
     result = client.authorize(signed, certificate_material("00000000000191"))
-    assert result.code == "103" and result.receipt == "141000000001234"
+    assert (result.code, result.protocol, result.receipt) == ("100", "135260000000001", None)
+
+
+def test_sync_rejections_and_inconsistent_authorization():
+    def envelope(code, info=""):
+        return f'<retEnviNFe xmlns="{NS}"><tpAmb>1</tpAmb><cStat>{code}</cStat>{info}</retEnviNFe>'.encode()
+
+    info = (f'<protNFe><infProt><tpAmb>1</tpAmb><chNFe>{KEY}</chNFe>'
+            '<cStat>539</cStat></infProt></protNFe>')
+    assert parse_reply(envelope("452"), KEY, kind="authorization").code == "452"
+    assert parse_reply(envelope("104", info), KEY, kind="authorization").code == "539"
+    for lot, detail in [("452", info), ("104", info.replace("539", "100")),
+                        ("104", info.replace("<tpAmb>1", "<tpAmb>2")),
+                        ("104", info.replace(KEY, "41" + "0" * 42))]:
+        with pytest.raises(SefazTransportError):
+            parse_reply(envelope(lot, detail), KEY, kind="authorization")
+
+
+def test_cancelled_query_does_not_authorize_from_original_protocol():
+    payload = (f'<retConsSitNFe xmlns="{NS}"><tpAmb>1</tpAmb><cStat>101</cStat>'
+               f'<protNFe><infProt><tpAmb>1</tpAmb><chNFe>{KEY}</chNFe>'
+               '<cStat>100</cStat><nProt>135260000000001</nProt></infProt></protNFe></retConsSitNFe>')
+    with pytest.raises(SefazTransportError):
+        parse_reply(payload.encode(), KEY, kind="protocol")
+
+
+def test_pr_cannot_be_authorized_or_enabled_by_settings():
+    from app.services.nfe_sefaz import allowed_production_states, HomologationClient
+    assert allowed_production_states(" SP,sc, PR ") == {"35", "42"}
+    assert allowed_production_states("") == set()
+    for cls, env in [(SefazClient, "1"), (HomologationClient, "2")]:
+        xml = (f'<NFe xmlns="{NS}"><infNFe Id="NFe41{"1"*42}"><ide><cUF>41</cUF><tpAmb>{env}</tpAmb>'
+               '</ide><emit><enderEmit><UF>PR</UF></enderEmit></emit></infNFe></NFe>')
+        with pytest.raises(ValueError, match="Paraná"):
+            cls({"41": {"authorization": "https://example.invalid/"}}).authorize(xml, None)
+
+
+@pytest.mark.parametrize("client_name,tp_amb", [("SefazClient", "1"), ("HomologationClient", "2")])
+def test_service_status_is_read_only_and_checks_environment(client_name, tp_amb):
+    from app.services import nfe_sefaz
+    class Session:
+        def post(self, url, *, data, headers, **kwargs):
+            assert url == "https://status.example.invalid/"
+            assert "nfeStatusServicoNF" in headers["Content-Type"]
+            root = etree.fromstring(data)
+            msg = root.find(f".//{{{NS}}}consStatServ")
+            assert [tag.text for tag in msg] == [tp_amb, "42", "STATUS"]
+            assert root.find(f".//{{{NS}}}enviNFe") is None
+            return SimpleNamespace(status_code=200, content=(
+                f'<retConsStatServ xmlns="{NS}"><tpAmb>{tp_amb}</tpAmb><cStat>107</cStat>'
+                '<xMotivo>Servico em Operacao</xMotivo></retConsStatServ>').encode())
+    client = getattr(nfe_sefaz, client_name)({"42": {"status": "https://status.example.invalid/"}}, session=Session())
+    assert client.service_status("42", certificate_material("00000000000191")).code == "107"
+    with pytest.raises(SefazTransportError):
+        parse_reply(f'<retConsStatServ xmlns="{NS}"><tpAmb>9</tpAmb><cStat>107</cStat></retConsStatServ>'.encode(),
+                    "", kind="status", expected_environment=tp_amb)
