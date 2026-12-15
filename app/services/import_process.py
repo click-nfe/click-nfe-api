@@ -3563,6 +3563,9 @@ class ImportNfeService:
                     "message": "Gere o rascunho desta NF-e filha primeiro.",
                 })
                 continue
+            # A assinatura também atualiza o horário do rascunho. Não trate
+            # essa alteração como uma edição que permita refazer o XML.
+            self._assert_draft_editable(draft)
             try:
                 latest_xml = (
                     NfeXmlVersion.query.filter(
@@ -3580,6 +3583,12 @@ class ImportNfeService:
                         or draft.updated_at <= latest_xml.generated_at
                     )
                 )
+                # Um XML reprovado pode ter sido criado por uma versão anterior
+                # do gerador. Só crie outra versão se a saída realmente mudou.
+                if xml_is_current and latest_xml.xsd_valid is False:
+                    xml_is_current = latest_xml.xml_content == self.xml_builder.build(
+                        draft.fiscal_payload, access_key=draft.access_key,
+                    )
                 if not xml_is_current:
                     latest_xml = self.generate_unsigned_xml(draft)
                 validation = self.validate_xml_version(draft, latest_xml)
@@ -3603,7 +3612,7 @@ class ImportNfeService:
                     "draft_id": str(draft.id),
                     "success": False,
                     "message": str(exc),
-                    "validation_errors": self.validate_draft(draft).errors,
+                    "validation_errors": draft.validation_errors or [],
                 })
 
         all_valid = bool(results) and all(
@@ -4616,6 +4625,7 @@ class ImportNfeService:
 
     def generate_unsigned_xml(self, draft: NfeDraft) -> NfeXmlVersion:
         draft = self._lock_numbered_draft(draft.id)
+        self._assert_draft_editable(draft)
 
         if not draft.access_key:
             self.generate_access_key_for_draft(draft.id)

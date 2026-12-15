@@ -523,6 +523,10 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cu
     assert "<Signature" in signed_version["xml_content"]
     assert "<X509Certificate>" in signed_version["xml_content"]
 
+    blocked = client.post(f"/nfe-drafts/{draft_id}/generate-xml", headers=headers, json={})
+    assert blocked.status_code == 400
+    assert "não pode mais ser alterado" in blocked.get_json()["message"]
+
     replay_response = client.post(
         f"/nfe-drafts/{draft_id}/xml-versions/{xml_version_id}/sign",
         headers=headers,
@@ -1471,7 +1475,7 @@ def test_api_uses_client_tax_rule_and_persisted_nfe_context(api):
     ]
 
 
-def test_document_plan_groups_exporters_and_reconciles_shared_costs(api):
+def test_document_plan_groups_exporters_and_reconciles_shared_costs(api, monkeypatch):
     client, headers, importer_id = api
 
     profile = client.put(
@@ -1479,6 +1483,7 @@ def test_document_plan_groups_exporters_and_reconciles_shared_costs(api):
         headers=headers,
         json={
             "legal_name": "Importadora Teste Ltda",
+            "trade_name": "Importadora – Filial",
             "cnpj": "00000000000191",
             "state_registration": "1234567890",
             "tax_regime": "3",
@@ -1827,17 +1832,40 @@ def test_document_plan_groups_exporters_and_reconciles_shared_costs(api):
     )
     assert sequence.status_code == 200, sequence.get_json()
 
-    xml_batch = client.post(
-        f"/import-processes/{process_id}/nfe-document-plan/generate-xmls",
-        headers=headers,
-        json={"duimp_snapshot_id": snapshot_id},
-    )
+    def generate_batch():
+        return client.post(
+            f"/import-processes/{process_id}/nfe-document-plan/generate-xmls",
+            headers=headers,
+            json={"duimp_snapshot_id": snapshot_id},
+        )
+
+    # Simula XMLs v1 persistidos antes da correção, sem editar os rascunhos.
+    with monkeypatch.context() as legacy:
+        legacy.setattr("app.services.nfe_xml_builder.xml_text", lambda tag, value: value)
+        failed = generate_batch().get_json()
+        assert not failed["all_valid"]
+        assert all("xFant" in item["xsd_errors"][0]["message"] for item in failed["results"])
+        assert generate_batch().get_json()["results"] == failed["results"]
+
+    xml_batch = generate_batch()
     assert xml_batch.status_code == 200, xml_batch.get_json()
     xml_body = xml_batch.get_json()
     assert len(xml_body["results"]) == 2
     assert xml_body["all_valid"] is True
     assert all(result.get("xml_version_id") for result in xml_body["results"]), xml_body
     xml_documents = xml_body["plan"]["documents"]
+    previous = {doc["id"]: doc["draft"] for doc in failed["plan"]["documents"]}
+    for doc in xml_documents:
+        old, new = previous[doc["id"]], doc["draft"]
+        assert old["latest_xml"]["version_number"] == 1
+        assert new["latest_xml"]["version_number"] == 2
+        assert all(old[k] == new[k] for k in ("id", "number", "series", "access_key"))
+        original = client.get(
+            f"/nfe-drafts/{old['id']}/xml-versions/{old['latest_xml']['id']}/download",
+            headers=headers,
+        )
+        assert "Importadora – Filial" in original.data.decode()
+    assert generate_batch().get_json()["results"] == xml_body["results"]
     assert len({document["draft"]["number"] for document in xml_documents}) == 2
     assert len({document["draft"]["access_key"] for document in xml_documents}) == 2
 

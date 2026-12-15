@@ -335,6 +335,34 @@ def test_builds_operation_indicators_carrier_and_volume():
     assert NfeXsdValidator().validate(xml, allow_unsigned=True).is_valid is True
 
 
+def test_normalizes_typography_only_in_descriptive_fields_before_validation():
+    data = payload()
+    data["issuer"]["trade_name"] = "  Logística – Filial SP  "
+    data["items"][0]["description"] = "Peça “A” — ac\u0327o & cobre"
+    data["additional_info"]["complementary"] = "Teste\r\nde\u202fimportação"
+    builder = NfeXmlBuilder()
+    xml = builder.build(data, access_key="41260700000000000191550010000144221763362375")
+    for content in (xml, builder.build_unnumbered(data)):
+        root = ET.fromstring(content)
+        assert root.findtext(".//nfe:xFant", namespaces=NS) == "Logística - Filial SP"
+        assert root.findtext(".//nfe:xProd", namespaces=NS) == 'Peça "A" - aço & cobre'
+        assert root.findtext(".//nfe:infCpl", namespaces=NS) == "Teste de importação"
+    assert data["issuer"]["trade_name"] == "  Logística – Filial SP  "
+    assert NfeXsdValidator().validate(xml, allow_unsigned=True).is_valid
+
+
+def test_unknown_character_is_reported_and_product_code_is_not_rewritten():
+    data = payload()
+    data["issuer"]["trade_name"] = "Empresa ★"
+    data["items"][0]["product_code"] = "ABC–123"
+    xml = NfeXmlBuilder().build(data, access_key="41260700000000000191550010000144221763362375")
+    assert "<cProd>ABC–123</cProd>" in xml
+    result = NfeXsdValidator().validate(xml, allow_unsigned=True)
+    assert not result.is_valid
+    assert any("Nome fantasia do emitente (xFant)" in e["message"] and "U+2605" in e["message"]
+               for e in result.errors)
+
+
 def test_unsigned_xml_passes_official_xsd_with_validation_signature():
     xml = NfeXmlBuilder().build(
         payload(),

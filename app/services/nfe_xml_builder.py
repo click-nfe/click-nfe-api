@@ -6,6 +6,8 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 from xml.etree import ElementTree as ET
 
+from app.services.nfe_xml_text import xml_text
+
 
 class NfeXmlBuildError(ValueError):
     pass
@@ -542,7 +544,7 @@ class NfeXmlBuilder:
         if value is None:
             raise NfeXmlBuildError(f"Campo XML obrigatório ausente: {tag}.")
         element = ET.SubElement(parent, self._tag(tag))
-        element.text = str(value)
+        element.text = xml_text(tag, str(value))
         return element
 
     def _tag(self, name: str) -> str:
