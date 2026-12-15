@@ -1,5 +1,6 @@
-"""Ensaio técnico isolado da etapa 9: não grava emissões nem reserva numeração."""
+"""Homologação e manutenção explícita da assinatura, sem transmissão real."""
 from datetime import datetime
+import json
 from pathlib import Path
 import os
 from types import SimpleNamespace
@@ -85,6 +86,44 @@ def _exclusive(path, content):
 def scoped(fn):
     return click.option("--cliente", required=True, type=click.UUID)(
         click.option("--org", required=True, type=click.UUID)(fn))
+
+
+@cli.command("reparar-assinatura")
+@scoped
+@click.option("--rascunho", required=True, type=click.UUID)
+@click.option("--chave", required=True)
+@click.option("--versao", required=True, type=click.IntRange(1))
+@click.option("--sha256-origem", required=True)
+@click.option("--aplicar", is_flag=True, help="Grava uma nova versão assinada; não transmite.")
+def reparar_assinatura(org, cliente, rascunho, chave, versao, sha256_origem, aplicar):
+    """Confere assinatura de produção. Por padrão não grava alterações."""
+    from app.extensions import db
+    from app.services.import_process import ImportNfeService
+    from app.services.nfe_signature_repair import repair_signature
+
+    config = current_app.config
+    if config.get("NFE_SEFAZ_TRANSMISSION_ENABLED"):
+        raise click.ClickException("Execute a manutenção com transmissão desabilitada.")
+    service = ImportNfeService(
+        current_user=SimpleNamespace(organization_id=org),
+        certificate_vault=certificate_vault_from_config(config),
+        xsd_validator=NfeXsdValidator(schema_path=config.get("NFE_XSD_PATH")),
+    )
+    try:
+        report = repair_signature(
+            service, client_id=cliente, draft_id=rascunho, key=chave, version=versao,
+            source_sha256=sha256_origem, apply=aplicar, execution=os.getenv("CLOUD_RUN_EXECUTION", "cli"),
+        )
+        if aplicar:
+            db.session.commit()
+        else:
+            db.session.rollback()
+    except Exception as exc:
+        db.session.rollback()
+        if isinstance(exc, ValueError):
+            raise click.ClickException(str(exc)) from None
+        raise
+    click.echo(json.dumps(report))
 
 
 @cli.command("preparar")

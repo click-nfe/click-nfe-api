@@ -24,6 +24,10 @@ class NfeXmlSignatureError(ValueError):
     """Falha de contrato, certificado ou verificação da XMLDSig."""
 
 
+class NfeXmlDigestError(NfeXmlSignatureError):
+    """A referência existe, mas o resumo da NF-e não confere."""
+
+
 @dataclass(frozen=True)
 class NfeXmlSignatureResult:
     signed_xml: str
@@ -132,7 +136,7 @@ class NfeXmlSigner:
             hashlib.sha1(self._canonicalize(inf_nfe)).digest()
         ).decode("ascii")
         if digest_node is None or digest_node.text != expected_digest:
-            raise NfeXmlSignatureError(
+            raise NfeXmlDigestError(
                 "O DigestValue da assinatura não corresponde ao infNFe."
             )
 
