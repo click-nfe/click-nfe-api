@@ -17,6 +17,7 @@ from cryptography.hazmat.primitives.serialization import pkcs12
 from lxml import etree
 
 from .nfe_access_key_service import NfeAccessKeyService
+from .nfe_payment import payment_errors
 from .fiscal_certificate import CertificateMaterial, FiscalCertificateError
 
 NS = "http://www.portalfiscal.inf.br/nfe"
@@ -78,6 +79,17 @@ def signed_identity(signed_xml: str, *, expected_environment: str = "1") -> tupl
     if NfeAccessKeyService.UF_CODE_MAP.get(issuer_uf) != state or not key.startswith(state):
         raise SefazConfigurationError("A UF da chave difere da UF do emitente.")
     return key, state, environment
+
+
+def check_signed_payments(signed_xml: str) -> None:
+    # Verifique o conteúdo que de fato seria enviado, sem reescrever a assinatura.
+    for index, detail in enumerate(_xml(signed_xml).iterfind(f".//{{{NS}}}detPag"), 1):
+        errors = payment_errors(
+            detail.findtext(f"{{{NS}}}tPag"), detail.findtext(f"{{{NS}}}xPag"),
+            detail.findtext(f"{{{NS}}}vPag"),
+        )
+        if errors:
+            raise SefazConfigurationError(f"Pagamento {index}: {errors[0]['message']}")
 
 
 def parse_reply(payload: bytes, expected_key: str, *, kind: str, expected_environment: str = "1") -> SefazReply:
@@ -261,3 +273,24 @@ class HomologationClient(SefazClient):
             for uf, authorizer in pairs
         }
         return cls(endpoints, timeout=float(config.get("NFE_SEFAZ_TIMEOUT_SECONDS", 20)))
+
+
+def status_client(config, state, environment):
+    """A consulta de disponibilidade não precisa de URL de autorização."""
+    from app.models.sefaz_endpoint import SefazAuthorizerServices, SefazEndpoint
+
+    require_supported_state(state)
+    if environment not in {"homologacao", "producao"}:
+        raise SefazConfigurationError("Ambiente de consulta inválido.")
+    authorizer = SefazAuthorizerServices.query.join(
+        SefazEndpoint, SefazEndpoint.authorizer == SefazAuthorizerServices.authorizer,
+    ).filter(SefazEndpoint.cuf == state, SefazEndpoint.active.is_(True)).first()
+    if not authorizer:
+        raise SefazConfigurationError("Autorizador não configurado para esta UF.")
+    if environment == "homologacao":
+        cls, url = HomologationClient, authorizer.hom_status_url
+    else:
+        cls, url = SefazClient, authorizer.production_status_url
+    client = cls({state: {"status": url}}, timeout=float(config.get("NFE_SEFAZ_TIMEOUT_SECONDS", 20)))
+    client.endpoint(state, "status")
+    return client

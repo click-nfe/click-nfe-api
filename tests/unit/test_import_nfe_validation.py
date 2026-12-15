@@ -3,6 +3,20 @@ from types import SimpleNamespace
 from app.services.import_process import ImportNfeService
 
 
+def test_payment_fields_are_checked_before_generating_the_xml():
+    service = ImportNfeService(current_user=SimpleNamespace(organization_id=None, id=None))
+
+    def fields(payment):
+        result = service.validate_nfe_payload({"payment": payment})
+        return [issue["field"] for issue in result.errors if issue["field"].startswith("payment.")]
+
+    assert fields({"method": "99", "description": "  "}) == ["payment.description"]
+    assert fields({"method": "99", "description": "x" * 61}) == ["payment.description"]
+    assert fields({"method": "99", "description": "Outros"}) == []
+    assert fields({"method": "90", "value": "0.01"}) == ["payment.value"]
+    assert fields({"method": "90", "value": "0.00"}) == []
+
+
 def test_validation_rejects_item_not_enriched_by_catalog():
     service = ImportNfeService(
         current_user=SimpleNamespace(organization_id=None, id=None)
@@ -113,7 +127,7 @@ def test_validation_warns_instead_of_rejecting_legacy_diagnostic_icms_check():
         "cfop": "3102",
         "commercial_quantity": "1",
         "product_value": "100",
-        "import_payload": {"duimp_item_number": "2"},
+        "import_payload": {"duimp_item_number": "2", "sequence_number": "2"},
         "tax_payload": {
             "icms": {
                 "cst": "51",

@@ -12,9 +12,10 @@ from lxml import etree
 from app.services.fiscal_certificate import certificate_vault_from_config
 from app.services.fiscal_certificate_registry import FiscalCertificateRegistry
 from app.services.nfe_access_key_service import NfeAccessKeyService
-from app.models.sefaz_endpoint import SefazEndpoint, SefazAuthorizerServices
+from app.models.sefaz_endpoint import SefazEndpoint
 from app.services.nfe_sefaz import (NS, HomologationClient, SefazClient, SefazTransportError,
-                                    require_supported_state, signed_identity, allowed_production_states)
+                                    require_supported_state, signed_identity, allowed_production_states,
+                                    status_client, check_signed_payments)
 from app.services.nfe_xml_signer import NfeXmlSigner
 from app.services.nfe_xsd_validator import NfeXsdValidator
 
@@ -120,6 +121,7 @@ def _call(org, client, path, *, send):
         service = HomologationClient.from_config(current_app.config)
         service.endpoint(uf, "authorization" if send else "protocol")
         if send:
+            check_signed_payments(signed)
             _exclusive(path.with_name(f"{key}.envio"), "Homologação: envio iniciado; consulte pela chave.\n")
             result = service.authorize(signed, material)
         else:
@@ -190,17 +192,7 @@ def status(org, cliente, uf, ambiente):
     """Consulta NFeStatusServico4 usando A1. Não cria nem envia notas."""
     state = NfeAccessKeyService.UF_CODE_MAP[uf.upper()]
     try:
-        require_supported_state(state)
-        if ambiente == "homologacao":
-            client = HomologationClient.from_config(current_app.config)
-        else:
-            row = SefazEndpoint.query.filter_by(cuf=state, active=True).first()
-            authorizer = SefazAuthorizerServices.query.filter_by(authorizer=row.authorizer).first() if row else None
-            if not authorizer:
-                raise ValueError("Autorizador não configurado para esta UF.")
-            client = SefazClient({state: {"status": authorizer.production_status_url}},
-                                 timeout=float(current_app.config.get("NFE_SEFAZ_TIMEOUT_SECONDS", 20)))
-        client.endpoint(state, "status")
+        client = status_client(current_app.config, state, ambiente)
         _, material = _credential(org, cliente)
         result = client.service_status(state, material)
     except (ValueError, SefazTransportError) as exc:

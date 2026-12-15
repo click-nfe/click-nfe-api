@@ -16,7 +16,8 @@ from app.models.nfe_issuance import (
 from app.services.fiscal_certificate import A1CertificateInspector
 from app.services.nfe_sefaz import (
     SefazClient, SefazConfigurationError, SefazReply, SefazTransportError,
-    allowed_production_states, authorized_xml, require_supported_state, signed_identity,
+    allowed_production_states, authorized_xml, check_signed_payments, require_supported_state,
+    signed_identity, status_client,
 )
 
 
@@ -92,6 +93,12 @@ class SefazIssuanceService:
         if issuance.status == "denied":
             return "Uso denegado: encaminhe o motivo retornado pela SEFAZ ao responsável fiscal. Não reenvie esta chave."
         if issuance.status == "rejected":
+            if code == "441":
+                return "Informe a descrição do pagamento para 99 — Outros. Gere e assine uma nova versão após a correção."
+            if code == "442":
+                return "Remova a descrição do pagamento se o meio for diferente de 99 — Outros. Gere e assine uma nova versão após a correção."
+            if code == "539":
+                return "Duplicidade com chave diferente. Confira a série e o número nos demais emissores e na SEFAZ; esta chave não será reenviada automaticamente."
             return "Confira o código e o motivo da rejeição com o responsável fiscal. Corrija os dados antes de gerar e assinar uma nova versão; esta chave não será reenviada automaticamente."
         if issuance.status in {"submission_pending", "submitted", "processing"}:
             if code == "204":
@@ -152,6 +159,33 @@ class SefazIssuanceService:
             actor_user_id=self.drafts.user_id, created_at=datetime.utcnow(),
         ))
 
+    def _preflight(self, draft, issuance, xml):
+        if not issuance.certificate_id or issuance.importer_id != draft.importer_id:
+            raise SefazConfigurationError("Certificado da emissão não está disponível.")
+        cert = self.drafts.certificate_registry.active_for(
+            client_id=draft.importer_id,
+            environment=str(getattr(draft.environment, "value", draft.environment)),
+            certificate_id=issuance.certificate_id,
+        )
+        self.drafts.xml_signer.verify(xml.xml_content, expected_cnpj=cert.issuer_cnpj)
+        if not self.drafts.xsd_validator.validate(xml.xml_content, allow_unsigned=False).is_valid:
+            raise SefazConfigurationError("O XML assinado não passou na validação XSD atual.")
+        check_signed_payments(xml.xml_content)
+        material = self._material(issuance)
+        A1CertificateInspector().load(material, expected_cnpj=cert.issuer_cnpj)
+        return material
+
+    def check_connection(self, draft, environment, config):
+        """Valida localmente e envia somente consStatServ, sem reservar tentativa."""
+        issuance = self._issuance(draft)
+        if not issuance or issuance.status != "signed":
+            raise SefazConfigurationError("Selecione uma NF-e assinada e ainda não transmitida.")
+        xml, _, state = self._signed(draft, issuance)
+        client = status_client(config, state, environment)
+        material = self._preflight(draft, issuance, xml)
+        reply = client.service_status(state, material)
+        return {"environment": environment, "cuf": state, "code": reply.code, "message": reply.message}
+
     def transmit(self, draft):
         if not self.enabled:
             raise SefazConfigurationError("Transmissão SEFAZ desabilitada. Configure NFE_SEFAZ_TRANSMISSION_ENABLED.")
@@ -164,11 +198,7 @@ class SefazIssuanceService:
         if reason:
             raise SefazConfigurationError(reason)
         self.drafts.ensure_authorization_ready(draft)
-        self.drafts.xml_signer.verify(xml.xml_content, expected_cnpj=issuance.certificate.issuer_cnpj)
-        if not self.drafts.xsd_validator.validate(xml.xml_content, allow_unsigned=False).is_valid:
-            raise SefazConfigurationError("O XML assinado não passou na validação XSD atual.")
-        material = self._material(issuance)
-        A1CertificateInspector().load(material, expected_cnpj=issuance.certificate.issuer_cnpj)
+        material = self._preflight(draft, issuance, xml)
         # Commit the intent before network I/O. A concurrent request cannot send again.
         changed = db.session.execute(update(NfeIssuance).where(
             NfeIssuance.id == issuance.id, NfeIssuance.status == "signed",

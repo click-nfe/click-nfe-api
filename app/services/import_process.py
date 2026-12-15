@@ -63,6 +63,7 @@ from app.services.import_tax_calculator import ImportTaxCalculator
 from app.services.nfe_issuance_state import NfeIdempotency
 from app.services import exporter_context
 from app.services.nfe_context import NfeContextResolver
+from app.services.nfe_payment import payment_errors
 from app.services.nfe_xml_builder import NfeXmlBuilder
 from app.services.simplified_issuance import draft_defaults, reconcile
 from app.services.nfe_xml_signer import (
@@ -5803,6 +5804,14 @@ class ImportNfeService:
     def validate_nfe_payload(self, payload: dict[str, Any]) -> ValidationResult:
         errors: list[dict[str, Any]] = []
         warnings: list[dict[str, Any]] = []
+
+        payment = payload.get("payment") or {}
+        method = payment.get("method") or "90"
+        # O builder omite descrições antigas quando o método já não é 99.
+        errors.extend(payment_errors(
+            method, payment.get("description") if method == "99" else None,
+            payment.get("value"),
+        ))
 
         document = payload.get("document") or {}
         if document.get("model") != NfeModel.NFE.value:

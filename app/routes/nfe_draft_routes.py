@@ -94,6 +94,22 @@ def get_sefaz_status(draft_id: str):
     return jsonify(service.status(draft))
 
 
+@nfe_draft_bp.post("/<draft_id>/sefaz/connection/<environment>")
+@admin_required
+def check_sefaz_connection(draft_id: str, environment: str):
+    try:
+        service = _sefaz_service()
+        draft = service.drafts.nfe_draft_query_for_current_user().filter_by(id=uuid_or_404(draft_id)).first_or_404()
+        return jsonify(service.check_connection(draft, environment, current_app.config))
+    except SefazTransportError:
+        return jsonify({
+            "error": "sefaz_status_unavailable",
+            "message": "Não foi possível confirmar a disponibilidade da SEFAZ. Nenhuma NF-e foi enviada neste teste.",
+        }), 503
+    except (NfeXsdConfigurationError, ValueError) as exc:
+        return bad_request_response(exc)
+
+
 @nfe_draft_bp.post("/<draft_id>/sefaz/transmit")
 @admin_required
 def transmit_sefaz(draft_id: str):

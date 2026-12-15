@@ -289,14 +289,14 @@ Resposta esperada:
   "errors": [],
   "xsd_errors": [],
   "schema": {
-    "package": "PL_010e_v1.02",
+    "package": "PL_010i_v1.02",
     "file": "nfe_v4.00.xsd"
   }
 }
 ```
 
-A validação usa o pacote oficial `PL_010e_v1.02`, publicado em 10/07/2026,
-compatível com os grupos IBS/CBS da NT 2025.002 v1.40. O resultado é persistido
+A validação usa o pacote oficial `PL_010i_v1.02`, publicado em 07/12/2026,
+com as NT 2025.002 v1.60 e 2026.011 v1.00. O resultado é persistido
 em `nfe_xml_versions.xsd_valid` e `nfe_xml_versions.xsd_errors`.
 
 Como o XSD de `NFe` exige `Signature`, a validação da versão `unsigned` cria

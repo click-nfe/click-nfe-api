@@ -34,9 +34,9 @@ class NfeXsdValidationResult:
 
 
 class NfeXsdValidator:
-    """Valida NF-e 4.00 com o pacote oficial PL_010e_v1.02."""
+    """Valida NF-e 4.00 com o pacote oficial PL_010i_v1.02."""
 
-    SCHEMA_PACKAGE = "PL_010e_v1.02"
+    SCHEMA_PACKAGE = "PL_010i_v1.02"
     DEFAULT_SCHEMA_PATH = (
         Path(__file__).resolve().parent.parent
         / "resources"
@@ -157,7 +157,7 @@ class NfeXsdValidator:
         return NfeXsdValidationResult(
             is_valid=is_valid,
             errors=errors,
-            schema_package=self.SCHEMA_PACKAGE,
+            schema_package=self.schema_path.parent.name,
             schema_file=self.schema_path.name,
         )
 
