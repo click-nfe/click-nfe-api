@@ -171,7 +171,7 @@ def test_duimp_fetch_failure_retains_diagnostic_after_rollback(
     [("SP", "35", False), ("SP", "35", True), ("SC", "42", True)],
     ids=["sp-timeout-consulta", "sp-autorizacao-sincrona", "sc-autorizacao-sincrona"],
 )
-def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cuf, direct_reply, monkeypatch):
+def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cuf, direct_reply, monkeypatch, caplog):
     client, headers, importer_id = api
 
     profile = client.put(
@@ -618,7 +618,7 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cu
         assert b"enviNFe" not in data and xml_body["access_key"].encode() not in data
         calls.append(environment)
         if len(calls) > 2:
-            return SimpleNamespace(status_code=503, content=b"")
+            return SimpleNamespace(status_code=403, content=b"private upstream response")
         return SimpleNamespace(status_code=200, content=(
             f'<retConsStatServ xmlns="{ns[1:-1]}"><tpAmb>{environment}</tpAmb>'
             '<cStat>107</cStat><xMotivo>Em operacao</xMotivo></retConsStatServ>'
@@ -634,10 +634,19 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cu
             assert check.get_json() == {
                 "environment": target, "cuf": cuf, "code": "107", "message": "Em operacao",
             }
-        assert client.post(path+"producao", headers=headers).status_code == 503
+        failure = client.post(path+"producao", headers=headers)
+        assert failure.status_code == 503
+        body = failure.get_json()
+        assert body["error"] == "sefaz_status_unavailable"
+        assert body["reason"] == "http" and body["upstream_http"] == 403
+        assert "HTTP 403" in body["message"] and "Nenhuma NF-e foi enviada" in body["message"]
+        assert len(body["reference"]) == 16
+        assert f"reference={body['reference']} environment=producao cuf={cuf} reason=http upstream_http=403" in caplog.text
+        assert "private upstream response" not in caplog.text + failure.get_data(as_text=True)
         assert calls == ["2", "1", "1"]
     after = client.get(f"/nfe-drafts/{draft_id}/sefaz", headers=headers).get_json()
     assert after["status"] == "signed" and not after["enabled"]
+    assert after["last_response_code"] is None and after["last_response_message"] is None
     assert len(after["attempts"]) == 1 and not after["protocol_number"]
 
     # A autorização permanece bloqueada.

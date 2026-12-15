@@ -62,7 +62,10 @@ class SefazIssuanceService:
         authorized = NfeXmlVersion.query.filter_by(
             nfe_draft_id=draft.id, xml_type=NfeXmlType.AUTHORIZED.value,
         ).order_by(NfeXmlVersion.version_number.desc()).first()
-        latest = attempts[0] if attempts else None
+        latest = next((attempt for attempt in attempts if attempt.operation in {
+            NfeAttemptOperation.AUTHORIZATION, NfeAttemptOperation.RECEIPT_QUERY,
+            NfeAttemptOperation.PROTOCOL_QUERY,
+        }), None)
         reason = self._blocked_reason(draft, (issuance.access_key or "")[:2]) if issuance.status == "signed" else None
         return {
             "id": str(issuance.id), "status": issuance.status,

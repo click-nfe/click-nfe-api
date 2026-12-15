@@ -1,5 +1,9 @@
-import pytest
+import socket
+import ssl
 from types import SimpleNamespace
+
+import pytest
+import requests
 
 from app.services.nfe_sefaz import NS, SefazClient, SefazTransportError, check_signed_payments, parse_reply
 from app.services.nfe_sefaz_issuance import SefazIssuanceService
@@ -8,6 +12,52 @@ from lxml import etree
 
 
 KEY = "35" + "1" * 42
+
+
+@pytest.mark.parametrize("response,reason", [
+    (requests.exceptions.SSLError("sensitive"), "tls"),
+    (requests.ConnectTimeout("sensitive"), "timeout"),
+    (requests.ConnectionError("sensitive"), "connection"),
+    ((500, b'<Envelope xmlns="http://www.w3.org/2003/05/soap-envelope"><Body><Fault>sensitive</Fault></Body></Envelope>'), "soap_fault"),
+    ((502, b"sensitive"), "http"),
+    ((200, b"sensitive"), "xml"),
+    ((200, b"<html>sensitive</html>"), "missing_result"),
+    ((200, f'<retConsStatServ xmlns="{NS}"><tpAmb>2</tpAmb><cStat>107</cStat></retConsStatServ>'.encode()), "environment"),
+])
+def test_status_diagnostics_do_not_expose_raw_response_or_suggest_retrying_the_invoice(response, reason):
+    def post(*args, **kwargs):
+        if isinstance(response, Exception):
+            raise response
+        return SimpleNamespace(status_code=response[0], content=response[1])
+
+    client = SefazClient({"35": {"status": "https://test.invalid/"}}, session=SimpleNamespace(post=post))
+    with pytest.raises(SefazTransportError) as failed:
+        client.service_status("35", certificate_material("00000000000191"))
+    error = failed.value
+    assert error.reason == reason
+    assert error.http_status == (None if isinstance(response, Exception) else response[0])
+    assert "sensitive" not in error.status_message()
+    assert "consulte a chave" not in error.status_message()
+
+
+@pytest.mark.parametrize("cause,reason,detail", [
+    (ssl.SSLCertVerificationError("sensitive"), "tls_server", "verify_code:20"),
+    (socket.gaierror(-2, "sensitive"), "dns", "errno:-2"),
+])
+def test_nested_network_failures_preserve_only_system_codes(cause, reason, detail):
+    from app.services.nfe_sefaz import transport_detail
+
+    def post(*args, **kwargs):
+        if isinstance(cause, ssl.SSLCertVerificationError):
+            cause.verify_code = 20
+            raise requests.exceptions.SSLError("sensitive") from cause
+        raise requests.ConnectionError("sensitive") from cause
+
+    client = SefazClient({"35": {"status": "https://test.invalid/"}}, session=SimpleNamespace(post=post))
+    with pytest.raises(SefazTransportError) as failed:
+        client.service_status("35", certificate_material("00000000000191"))
+    assert failed.value.reason == reason
+    assert transport_detail(failed.value) == detail
 
 
 def test_status_guidance_for_duplicate_outage_and_rejection():
