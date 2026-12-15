@@ -16,6 +16,28 @@ No pagamento, `99` exige descrição (2–60 caracteres); os demais meios não p
 enviar `xPag` (NT 2020.006, YA02a-10/20). Com `90`, o valor deve ser zero.
 Essas verificações bloqueiam novos envios, sem impedir consultas de tentativas anteriores.
 
+### HTTPS da SEFAZ-SP
+
+Para a UF 35, somente em `nfe.fazenda.sp.gov.br` e `homologacao.nfe.fazenda.sp.gov.br`
+na porta 443, o cliente SOAP soma ao conjunto padrão do Requests as duas ACs
+públicas de `app/resources/sefaz/sp-icp-brasil.pem`. O A1 identifica o cliente e
+fica separado. Não há instalação global, download em execução ou nova tentativa de envio.
+Se houver política explícita de confiança (`REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` ou
+caminho em `Session.verify`), ela prevalece e deve incluir as ACs necessárias.
+
+Origem: cadeia vigente do ITI, conferida em 15/12/2026. Para renovar, conferir a
+cadeia apresentada em cada ambiente, a situação das ACs no ITI e as assinaturas
+antes de atualizar os dois certificados públicos em PEM e seus SHA-256 (DER) nos testes.
+
+- [Raiz ICP-Brasil v10](https://acraiz.icpbrasil.gov.br/credenciadas/RAIZ/ICP-Brasilv10.crt)
+- [AC SOLUTI SSL EV G4](https://acraiz.icpbrasil.gov.br/credenciadas/SOLUTI/v10/p/AC-SOLUTI-SSL-EV-G4.crt)
+
+Após publicar a imagem, consultar **somente o status**, primeiro em homologação
+e depois em produção. `tls_server` com `verify_code:20` e `upstream_http=None`
+indica que faltou localizar o emissor de um certificado antes de obter resposta HTTP.
+Se persistir, conferir a revisão ativa, o domínio, a configuração de ACs e a cadeia
+de cada servidor a partir da rede da API. Não desabilitar a validação HTTPS.
+
 ## Cobertura e migração
 
 O autorizador é escolhido pelo **estado do emitente** do XML (cUF e prefixo da chave), independentemente do local de desembaraço e do destinatário. Em 10/12/2026, as 81 URLs versionadas de autorização, retorno de recibo e consulta por chave em produção coincidiam com a [relação oficial da SVRS](https://dfe-portal.svrs.rs.gov.br/Nfe/Servicos). A distribuição das UFs segue o [Portal Nacional da NF-e](https://www.nfe.fazenda.gov.br/portal/webServices.aspx?tipoConteudo=OUC%2FYVNWZfo%3D).

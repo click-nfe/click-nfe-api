@@ -1,10 +1,14 @@
 import socket
 import ssl
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import requests
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes
 
+from app.services import nfe_sefaz
 from app.services.nfe_sefaz import NS, SefazClient, SefazTransportError, check_signed_payments, parse_reply
 from app.services.nfe_sefaz_issuance import SefazIssuanceService
 from tests.helpers import certificate_material
@@ -12,6 +16,68 @@ from lxml import etree
 
 
 KEY = "35" + "1" * 42
+
+
+@pytest.mark.parametrize("client_type,host", [
+    (SefazClient, "nfe.fazenda.sp.gov.br"),
+    (nfe_sefaz.HomologationClient, "homologacao.nfe.fazenda.sp.gov.br"),
+])
+def test_sp_status_adds_only_verified_public_cas_and_keeps_mtls(client_type, host, monkeypatch):
+    monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
+    monkeypatch.delenv("CURL_CA_BUNDLE", raising=False)
+    endpoint = f"https://{host}/ws/nfestatusservico4.asmx"
+    client = client_type({"35": {"status": endpoint}})
+    paths = []
+
+    def send(request, **options):
+        assert request.url == endpoint and not options["allow_redirects"]
+        assert b"consStatServ" in request.body and b"enviNFe" not in request.body
+        ca_path = Path(options["verify"])
+        paths.extend([ca_path, *map(Path, options["cert"])])
+        assert len(set(paths)) == 3 and all(path.is_file() for path in paths)
+        original = Path(requests.certs.where()).read_bytes()
+        bundle = ca_path.read_bytes()
+        assert bundle.startswith(original) and b"PRIVATE KEY" not in bundle
+        root, issuer = x509.load_pem_x509_certificates(bundle[len(original):])
+        assert root.fingerprint(hashes.SHA256()).hex() == "6e0bff069a26994c15de2c4888cc54af84882e5495b7fbf66be9ccffec7489f6"
+        assert issuer.fingerprint(hashes.SHA256()).hex() == "8e30f7f0b678ca1440a94a5be416bed9ae5aff7f0f2e08d4bbe28af2c8eb8660"
+        issuer.verify_directly_issued_by(root)
+        ctx = ssl.create_default_context(cafile=str(ca_path))
+        assert ctx.verify_mode == ssl.CERT_REQUIRED and ctx.check_hostname
+        assert issuer.public_bytes(nfe_sefaz.serialization.Encoding.DER) in ctx.get_ca_certs(binary_form=True)
+        return SimpleNamespace(status_code=200, content=(
+            f'<retConsStatServ xmlns="{NS}"><tpAmb>{client.environment}</tpAmb>'
+            '<cStat>107</cStat></retConsStatServ>').encode())
+
+    monkeypatch.setattr(client.session, "send", send)
+    assert client.service_status("35", certificate_material("00000000000191")).code == "107"
+    assert paths and not any(path.exists() for path in paths)
+    assert client.session.verify is True
+
+
+@pytest.mark.parametrize("state,host", [
+    ("42", "nfe.fazenda.sp.gov.br"),
+    ("35", "nfe.fazenda.sp.gov.br.example.invalid"),
+    ("35", "nfe.fazenda.sp.gov.br:8443"),
+])
+def test_sp_cas_are_not_applied_to_other_destinations(state, host, tmp_path):
+    session = requests.Session()
+    session.trust_env = False
+    client = SefazClient({}, session=session)
+    assert client._server_tls_options(state, f"https://{host}/ws", tmp_path) == {}
+
+
+def test_sp_preserves_explicit_trust_store_and_fails_closed_if_bundle_is_missing(monkeypatch, tmp_path):
+    endpoint = "https://nfe.fazenda.sp.gov.br/ws/nfestatusservico4.asmx"
+    client = SefazClient({"35": {"status": endpoint}})
+    monkeypatch.setenv("REQUESTS_CA_BUNDLE", "operator.pem")
+    assert client._server_tls_options("35", endpoint, tmp_path) == {}
+    client.session.trust_env = False
+    monkeypatch.setattr(nfe_sefaz, "_SP_CA", tmp_path / "missing.pem")
+    monkeypatch.setattr(client.session, "post", lambda *a, **kw: pytest.fail("unexpected POST"))
+    with pytest.raises(SefazTransportError) as failure:
+        client.service_status("35", certificate_material("00000000000191"))
+    assert failure.value.reason == "tls_ca"
 
 
 @pytest.mark.parametrize("response,reason", [
@@ -154,7 +220,6 @@ def test_pr_cannot_be_authorized_or_enabled_by_settings():
 
 @pytest.mark.parametrize("client_name,tp_amb", [("SefazClient", "1"), ("HomologationClient", "2")])
 def test_service_status_is_read_only_and_checks_environment(client_name, tp_amb):
-    from app.services import nfe_sefaz
     class Session:
         def post(self, url, *, data, headers, **kwargs):
             assert url == "https://status.example.invalid/"
