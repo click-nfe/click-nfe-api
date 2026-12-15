@@ -195,7 +195,9 @@ def status(org, cliente, uf, ambiente):
         client = status_client(current_app.config, state, ambiente)
         _, material = _credential(org, cliente)
         result = client.service_status(state, material)
-    except (ValueError, SefazTransportError) as exc:
+    except SefazTransportError as exc:
+        raise click.ClickException(exc.status_message()) from exc
+    except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"{uf.upper()} · {ambiente} · cStat {result.code} · {result.message}")
     if result.code != "107":

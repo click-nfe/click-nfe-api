@@ -1,3 +1,6 @@
+from time import monotonic
+from uuid import uuid4
+
 from flask import Blueprint, Response, current_app, g, jsonify
 from marshmallow import ValidationError
 
@@ -25,7 +28,7 @@ from ..services.nfe_danfe_preview import (
     DanfePreviewError, render_danfe_preview, render_unnumbered_danfe_preview,
 )
 from ..services.nfe_danfe import DanfeError, render_authorized_danfe
-from ..services.nfe_sefaz import SefazClient, SefazConfigurationError, SefazTransportError
+from ..services.nfe_sefaz import SefazClient, SefazConfigurationError, SefazTransportError, transport_detail
 from ..services.nfe_sefaz_issuance import SefazIssuanceService
 from ..services.nfe_xsd_validator import (
     NfeXsdConfigurationError,
@@ -97,14 +100,26 @@ def get_sefaz_status(draft_id: str):
 @nfe_draft_bp.post("/<draft_id>/sefaz/connection/<environment>")
 @admin_required
 def check_sefaz_connection(draft_id: str, environment: str):
+    started = monotonic()
     try:
         service = _sefaz_service()
         draft = service.drafts.nfe_draft_query_for_current_user().filter_by(id=uuid_or_404(draft_id)).first_or_404()
         return jsonify(service.check_connection(draft, environment, current_app.config))
-    except SefazTransportError:
+    except SefazTransportError as exc:
+        reference = uuid4().hex[:16]
+        current_app.logger.error(
+            "SEFAZ status failed reference=%s environment=%s cuf=%s reason=%s "
+            "upstream_http=%s cause=%s detail=%s elapsed_ms=%d",
+            reference, environment, (draft.access_key or "")[:2], exc.reason,
+            exc.http_status, type(exc.__cause__).__name__ if exc.__cause__ else "-",
+            transport_detail(exc), (monotonic() - started) * 1000,
+        )
         return jsonify({
             "error": "sefaz_status_unavailable",
-            "message": "Não foi possível confirmar a disponibilidade da SEFAZ. Nenhuma NF-e foi enviada neste teste.",
+            "reference": reference,
+            "reason": exc.reason,
+            "upstream_http": exc.http_status,
+            "message": f"{exc.status_message()} Nenhuma NF-e foi enviada neste teste.",
         }), 503
     except (NfeXsdConfigurationError, ValueError) as exc:
         return bad_request_response(exc)

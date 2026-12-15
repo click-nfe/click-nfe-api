@@ -6,6 +6,8 @@ import hashlib
 import json
 import os
 import re
+import socket
+import ssl
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -30,6 +32,66 @@ class SefazConfigurationError(ValueError):
 
 class SefazTransportError(Exception):
     """The request may have reached SEFAZ. Reconcile before any retransmission."""
+
+    def __init__(self, message: str, *, reason="transport", http_status=None):
+        super().__init__(message)
+        self.reason = reason
+        self.http_status = http_status
+
+    def status_message(self) -> str:
+        """Only for consStatServ. Never expose response bodies or exception text."""
+        if self.reason == "http":
+            return f"O serviço de status da SEFAZ respondeu com HTTP {self.http_status}."
+        return {
+            "tls_server": "A Click não conseguiu validar o certificado HTTPS do serviço da SEFAZ.",
+            "tls": "Falha na conexão segura com a SEFAZ. Verifique a negociação TLS e a cadeia do A1.",
+            "timeout": "O tempo de espera pela consulta de status da SEFAZ foi excedido.",
+            "dns": "A Click não conseguiu resolver o endereço do serviço da SEFAZ.",
+            "connection": "Não foi possível conectar ao serviço de status da SEFAZ.",
+            "local_a1": "Não foi possível preparar o certificado A1 para a conexão com a SEFAZ.",
+            "soap_fault": "O serviço de status da SEFAZ retornou uma falha SOAP.",
+            "xml": "O serviço de status da SEFAZ retornou uma resposta ilegível.",
+            "missing_result": "A resposta não contém o resultado da consulta de status da SEFAZ.",
+            "environment": "O ambiente da resposta da SEFAZ difere do ambiente consultado.",
+            "missing_code": "A resposta de status da SEFAZ não contém cStat.",
+        }.get(self.reason, "Não foi possível confirmar a disponibilidade da SEFAZ.")
+
+
+def _causes(exc):
+    # requests e urllib3 encapsulam a causa do handshake e da resolução de nomes.
+    cause = exc
+    for _ in range(8):
+        yield cause
+        cause = cause.__cause__ or cause.__context__
+        if cause is None:
+            break
+
+
+def _connection_reason(exc):
+    if isinstance(exc, (requests.Timeout, TimeoutError)):
+        return "timeout"
+    for cause in _causes(exc):
+        if isinstance(cause, ssl.SSLCertVerificationError):
+            return "tls_server"
+        if isinstance(cause, socket.gaierror):
+            return "dns"
+    if isinstance(exc, (requests.exceptions.SSLError, ssl.SSLError)):
+        return "tls"
+    if isinstance(exc, requests.ConnectionError):
+        return "connection"
+    return "transport"
+
+
+def transport_detail(exc):
+    """Códigos do sistema, sem URLs, dados do certificado ou mensagem bruta."""
+    for cause in _causes(exc):
+        if isinstance(cause, ssl.SSLCertVerificationError):
+            return f"verify_code:{getattr(cause, 'verify_code', None)}"
+        if isinstance(cause, ssl.SSLError):
+            return getattr(cause, "reason", None) or "SSL"
+        if isinstance(cause, OSError) and cause.errno is not None:
+            return f"errno:{cause.errno}"
+    return "-"
 
 
 @dataclass(frozen=True)
@@ -96,18 +158,21 @@ def parse_reply(payload: bytes, expected_key: str, *, kind: str, expected_enviro
     try:
         root = _xml(payload)
         if root.find(f".//{{{SOAP}}}Fault") is not None:
-            raise SefazTransportError("A SEFAZ retornou uma falha SOAP; consulte a chave.")
+            raise SefazTransportError("A SEFAZ retornou uma falha SOAP; consulte a chave.", reason="soap_fault")
         tag = {"authorization": "retEnviNFe", "receipt": "retConsReciNFe", "protocol": "retConsSitNFe", "status": "retConsStatServ"}[kind]
         result = root.find(f".//{{{NS}}}{tag}")
         if result is None and root.tag == f"{{{NS}}}{tag}":
             result = root
         if result is None:
-            raise SefazTransportError("Resposta SEFAZ sem o retorno esperado; consulte a chave.")
+            raise SefazTransportError("Resposta SEFAZ sem o retorno esperado; consulte a chave.", reason="missing_result")
         code = result.findtext(f"{{{NS}}}cStat") or ""
         message = result.findtext(f"{{{NS}}}xMotivo") or ""
         environment = result.findtext(f"{{{NS}}}tpAmb")
         if environment != expected_environment or not code:
-            raise SefazTransportError("Ambiente ou código SEFAZ inválido; consulte a chave.")
+            raise SefazTransportError(
+                "Ambiente ou código SEFAZ inválido; consulte a chave.",
+                reason="environment" if environment != expected_environment else "missing_code",
+            )
         if kind == "status":
             return SefazReply(code=code, message=message, environment=environment)
         receipt = result.findtext(f".//{{{NS}}}nRec")
@@ -141,7 +206,7 @@ def parse_reply(payload: bytes, expected_key: str, *, kind: str, expected_enviro
             checksum=hashlib.sha256(payload).hexdigest(),
         )
     except (etree.XMLSyntaxError, ValueError, KeyError) as exc:
-        raise SefazTransportError("Resposta SEFAZ ilegível; consulte a chave.") from exc
+        raise SefazTransportError("Resposta SEFAZ ilegível; consulte a chave.", reason="xml") from exc
 
 
 def authorized_xml(signed_xml: str, reply: SefazReply) -> str:
@@ -233,6 +298,7 @@ class SefazClient:
         body = etree.SubElement(envelope, f"{{{SOAP}}}Body")
         call = etree.SubElement(body, f"{{{namespace}}}nfeDadosMsg")
         call.append(payload)
+        preparing_a1 = True
         try:
             private_key, certificate, chain = pkcs12.load_key_and_certificates(material.pkcs12_bytes, material.password)
             if not private_key or not certificate:
@@ -242,6 +308,7 @@ class SefazClient:
                 cert_path.write_bytes(certificate.public_bytes(serialization.Encoding.PEM) + b"".join(c.public_bytes(serialization.Encoding.PEM) for c in chain or []))
                 key_path.write_bytes(private_key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
                 os.chmod(key_path, 0o600)
+                preparing_a1 = False
                 response = self.session.post(
                     endpoint, data=etree.tostring(envelope, encoding="UTF-8", xml_declaration=True),
                     headers={"Content-Type": f'application/soap+xml; charset=utf-8; action="{namespace}/{method}"'},
@@ -249,12 +316,29 @@ class SefazClient:
                     allow_redirects=False,
                 )
             if response.status_code != 200:
-                raise SefazTransportError(f"SEFAZ retornou HTTP {response.status_code}; consulte a chave.")
-            return parse_reply(response.content, key, kind=operation, expected_environment=self.environment)
+                reason = "http"
+                if operation == "status" and response.status_code == 500:
+                    try:
+                        if _xml(response.content).find(f".//{{{SOAP}}}Fault") is not None:
+                            reason = "soap_fault"
+                    except etree.XMLSyntaxError:
+                        pass
+                raise SefazTransportError(
+                    f"SEFAZ retornou HTTP {response.status_code}; consulte a chave.",
+                    reason=reason, http_status=response.status_code,
+                )
+            try:
+                return parse_reply(response.content, key, kind=operation, expected_environment=self.environment)
+            except SefazTransportError as exc:
+                exc.http_status = response.status_code
+                raise
         except (requests.RequestException, OSError, ValueError) as exc:
             if isinstance(exc, SefazConfigurationError):
                 raise
-            raise SefazTransportError("Falha de comunicação com a SEFAZ; consulte a chave.") from exc
+            raise SefazTransportError(
+                "Falha de comunicação com a SEFAZ; consulte a chave.",
+                reason="local_a1" if preparing_a1 else _connection_reason(exc),
+            ) from exc
 
 
 class HomologationClient(SefazClient):
