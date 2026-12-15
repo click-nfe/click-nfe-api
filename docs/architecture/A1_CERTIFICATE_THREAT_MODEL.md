@@ -17,7 +17,7 @@
 | Aplicação web lê certificados | service account exclusiva para o assinador |
 | Secret de homologação usado em produção | IAM, prefixos e configuração separados |
 | Senha aparece em log | redaction e exceções sanitizadas |
-| Certificado de outro cliente | conferir CNPJ do certificado contra o emitente |
+| Certificado de outra empresa | validar os dois CNPJs e exigir a mesma raiz (8 dígitos) no A1 e no emitente; conferir os 14 dígitos do emitente no XML e na chave ao assinar e verificar |
 | Certificado vencido ou revogado | validação antes de cada assinatura e monitor de validade |
 | XML alterado após assinatura | checksum antes/depois e verificação XMLDSig |
 | Reenvio depois de timeout | reconciliação obrigatória antes de novo envio |

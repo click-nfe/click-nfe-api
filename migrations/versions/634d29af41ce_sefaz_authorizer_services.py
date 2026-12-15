@@ -7,7 +7,7 @@ from alembic import op
 import sqlalchemy as sa
 
 revision = "634d29af41ce"
-down_revision = "91c45e62a83f"
+down_revision = "5a7e91b2c4d6"
 branch_labels = None
 depends_on = None
 CATALOG = Path(__file__).resolve().parents[1] / "data" / "nfe_authorizer_services_2026-12-10.csv"

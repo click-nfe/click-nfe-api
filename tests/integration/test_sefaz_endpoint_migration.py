@@ -26,6 +26,7 @@ def test_sefaz_migration_loads_all_production_authorizers(tmp_path):
 def test_new_catalog_resolves_26_states_and_retains_production_rows(tmp_path):
     from urllib.parse import urlsplit
     from flask_migrate import downgrade, stamp
+    from sqlalchemy import inspect
     from app.services.nfe_sefaz import HomologationClient, SefazClient, SefazConfigurationError
     from app.models.sefaz_endpoint import SefazAuthorizerServices
     import pytest
@@ -41,11 +42,12 @@ def test_new_catalog_resolves_26_states_and_retains_production_rows(tmp_path):
         upgrade(revision="e62a7b9c104d")
         # Test this migration independently: the unrelated CIF revision uses PostgreSQL ALTER DEFAULT.
         stamp(revision="91c45e62a83f")
+        upgrade(revision="5a7e91b2c4d6")
         # A local production adjustment must not be overwritten by the new seed.
         row = db.session.get(SefazEndpoint, "35")
         row.receipt_url = "https://sp.example.invalid/local"
         db.session.commit()
-        upgrade(revision="634d29af41ce")
+        upgrade()
         opts = {"NFE_SEFAZ_PRODUCTION_ENDPOINTS_JSON": '{"35":{"authorization":"https://prod.example.invalid/override"}}'}
         prod, hom = SefazClient.from_config(opts), HomologationClient.from_config(opts)
         assert len(prod.endpoints) == 27 and set(hom.endpoints) == set(prod.endpoints) - {"41"}
@@ -66,5 +68,8 @@ def test_new_catalog_resolves_26_states_and_retains_production_rows(tmp_path):
         assert result.exit_code == 0, result.exception
         assert "SC (42) · SVRS" in result.output and "SP (35) · SP" in result.output
         assert "PR (41): novos envios bloqueados" in result.output
-        downgrade(revision="91c45e62a83f")
+        downgrade(revision="5a7e91b2c4d6")
+        inspector = inspect(db.engine)
+        assert not inspector.has_table("sefaz_authorizer_services")
+        assert "certificate_cnpj" in {c["name"] for c in inspector.get_columns("fiscal_certificates")}
         assert db.session.get(SefazEndpoint, "35").receipt_url == "https://sp.example.invalid/local"

@@ -165,8 +165,13 @@ def test_duimp_fetch_failure_retains_diagnostic_after_rollback(
         assert log.response_payload is None
 
 
-@pytest.mark.parametrize("direct_reply", [False, True], ids=["timeout-consulta", "autorizacao-sincrona"])
-def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, direct_reply):
+@pytest.mark.parametrize("holder", ["00000000000191", "00000000000272"])
+@pytest.mark.parametrize(
+    "uf, cuf, direct_reply",
+    [("SP", "35", False), ("SP", "35", True), ("SC", "42", True)],
+    ids=["sp-timeout-consulta", "sp-autorizacao-sincrona", "sc-autorizacao-sincrona"],
+)
+def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cuf, direct_reply):
     client, headers, importer_id = api
 
     profile = client.put(
@@ -180,9 +185,9 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, direct_reply):
             "street": "Rua de Teste",
             "number": "100",
             "district": "Centro",
-            "city_code": "4208203" if direct_reply else "3550308",
-            "city_name": "Itajaí" if direct_reply else "São Paulo",
-            "state": "SC" if direct_reply else "SP",
+            "city_code": "4208203" if uf == "SC" else "3550308",
+            "city_name": "Itajaí" if uf == "SC" else "São Paulo",
+            "state": uf,
             "zip_code": "80000000",
             "country_code": "1058",
             "country_name": "Brasil",
@@ -435,6 +440,9 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, direct_reply):
     assert replacement_xsd_response.status_code == 200
     assert replacement_xsd_response.get_json()["xsd_valid"] is True
 
+    client.application.config["NFE_CERTIFICATE_VAULT"] = StaticCertificateVault(
+        certificate_material(holder)
+    )
     certificate_response = client.post(
         f"/clients/{importer_id}/fiscal-certificates",
         headers=headers,
@@ -463,6 +471,7 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, direct_reply):
     )
     assert validation_response.status_code == 200
     assert validation_response.get_json()["valid"] is True
+    assert validation_response.get_json()["certificate_cnpj"] == holder
     assert (
         validation_response.get_json()["issuer_cnpj"]
         == "00000000000191"
@@ -602,7 +611,7 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, direct_reply):
         queries = 0
 
         def endpoint(self, state, operation):
-            assert state == ("42" if direct_reply else "35")
+            assert state == cuf
             return f"https://sefaz.example.invalid/{operation}"
 
         def authorize(self, signed_xml, material):
@@ -616,7 +625,7 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, direct_reply):
 
         def query_protocol(self, queried_key, state, material):
             self.queries += 1
-            assert queried_key == key and state == ("42" if direct_reply else "35")
+            assert queried_key == key and state == cuf
             return SefazReply(code="100", message="Autorizado", protocol="141260000000001",
                               access_key=key, environment="1", protocol_xml=protocol_xml)
 

@@ -94,6 +94,7 @@ class FiscalCertificate(Base):
     certificate_ref = Column(String(500), nullable=False)
     password_ref = Column(String(500), nullable=False)
     issuer_cnpj = Column(String(14), nullable=False, index=True)
+    certificate_cnpj = Column(String(14), nullable=True)
     certificate_fingerprint_sha256 = Column(String(64), nullable=True)
     certificate_serial_number = Column(String(160), nullable=True)
     subject_name = Column(String(500), nullable=True)
