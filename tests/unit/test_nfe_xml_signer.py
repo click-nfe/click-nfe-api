@@ -1,6 +1,12 @@
+import base64
+import hashlib
 from datetime import datetime, timedelta, timezone
+from xml.etree import ElementTree as ET
 
 import pytest
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.asymmetric import padding
+from lxml import etree
 from app.services.fiscal_certificate import (
     FiscalCertificateError,
 )
@@ -16,6 +22,27 @@ def unsigned_xml() -> str:
     return NfeXmlBuilder().build(
         payload(),
         access_key="41260700000000000191550010000144221763362375",
+    )
+
+
+def test_digest_and_signature_match_external_canonical_bytes():
+    # For this prefix-free NF-e (no xml:* attributes or comments), the stdlib
+    # canonicalizer produces the same octets as inclusive C14N 1.0. Do not use
+    # the application canonicalizer to calculate the expected digest/signature.
+    result = NfeXmlSigner().sign(
+        unsigned_xml(), material=certificate_material("00000000000191"),
+        expected_cnpj="00000000000191",
+    )
+    doc = etree.fromstring(result.signed_xml.encode())
+
+    def canonical(tag):
+        return ET.canonicalize(etree.tostring(doc.find(f".//{{*}}{tag}"))).encode()
+
+    digest = base64.b64decode(doc.findtext(".//{*}DigestValue"))
+    assert hashlib.sha1(canonical("infNFe")).digest() == digest
+    result.certificate.certificate.public_key().verify(
+        base64.b64decode(doc.findtext(".//{*}SignatureValue")),
+        canonical("SignedInfo"), padding.PKCS1v15(), hashes.SHA1(),
     )
 
 

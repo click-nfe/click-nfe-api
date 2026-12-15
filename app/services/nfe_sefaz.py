@@ -316,9 +316,11 @@ class SefazClient:
     def _request(self, operation, service, method, payload, state, key, material):
         endpoint = self.endpoint(state, operation)
         namespace = f"{NS}/wsdl/{service}"
-        envelope = etree.Element(f"{{{SOAP}}}Envelope", nsmap={"soap12": SOAP})
+        # Inclusive C14N includes any ancestor prefix in infNFe and SignedInfo.
+        # Scope the SOAP and WSDL namespaces as defaults, shadowed by enviNFe.
+        envelope = etree.Element(f"{{{SOAP}}}Envelope", nsmap={None: SOAP})
         body = etree.SubElement(envelope, f"{{{SOAP}}}Body")
-        call = etree.SubElement(body, f"{{{namespace}}}nfeDadosMsg")
+        call = etree.SubElement(body, f"{{{namespace}}}nfeDadosMsg", nsmap={None: namespace})
         call.append(payload)
         preparing_a1 = True
         try:
