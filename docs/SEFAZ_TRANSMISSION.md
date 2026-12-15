@@ -1,6 +1,20 @@
 # Checkpoint SEFAZ — NF-e modelo 55
 
-O serviço envia uma NF-e filha assinada por lote síncrono (`indSinc=1`; NT 2025.001, rejeição 452). Cada POST salva uma tentativa antes da chamada externa. Resposta ambígua, falha de rede ou queda do processo bloqueia novo POST: use a consulta de recibo ou da chave para reconciliar. Não há repetição automática da autorização.
+O serviço envia uma NF-e filha assinada por lote síncrono (`indSinc=1`; NT 2025.001, rejeição 452). Cada envio salva uma tentativa antes da chamada externa. Resposta ambígua, falha de rede ou queda do processo bloqueia novo envio: use a consulta de recibo ou da chave para reconciliar. Não há repetição automática da autorização.
+
+## Teste na etapa 9, antes da liberação
+
+Com a emissão assinada e sem tentativa de transmissão, um administrador pode usar
+**Consultar serviço · Homologação** e **Consultar serviço · Produção**. O endpoint
+`POST /nfe-drafts/<id>/sefaz/connection/<homologacao|producao>` confere a assinatura,
+o A1 ativo, o XSD e os pagamentos localmente. Usa apenas a UF do emitente para
+selecionar a rota de status. Só envia `consStatServ` com ambiente, UF e serviço.
+Não consome número, não cria tentativa, não habilita transmissão e não envia NF-e.
+Um retorno 107 não substitui o ensaio de autorização e consulta em homologação.
+
+No pagamento, `99` exige descrição (2–60 caracteres); os demais meios não podem
+enviar `xPag` (NT 2020.006, YA02a-10/20). Com `90`, o valor deve ser zero.
+Essas verificações bloqueiam novos envios, sem impedir consultas de tentativas anteriores.
 
 ## Cobertura e migração
 

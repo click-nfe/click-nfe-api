@@ -373,7 +373,7 @@ def test_unsigned_xml_passes_official_xsd_with_validation_signature():
 
     assert result.is_valid is True
     assert result.errors == []
-    assert result.schema_package == "PL_010e_v1.02"
+    assert result.schema_package == "PL_010i_v1.02"
     assert "<Signature" not in xml
 
 

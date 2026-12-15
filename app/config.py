@@ -10,7 +10,7 @@ DEFAULT_NFE_XSD_PATH = (
     Path(__file__).resolve().parent
     / "resources"
     / "nfe_schemas"
-    / "PL_010e_v1.02"
+    / "PL_010i_v1.02"
     / "nfe_v4.00.xsd"
 )
 

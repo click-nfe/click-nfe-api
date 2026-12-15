@@ -1,7 +1,7 @@
 import pytest
 from types import SimpleNamespace
 
-from app.services.nfe_sefaz import NS, SefazClient, SefazTransportError, parse_reply
+from app.services.nfe_sefaz import NS, SefazClient, SefazTransportError, check_signed_payments, parse_reply
 from app.services.nfe_sefaz_issuance import SefazIssuanceService
 from tests.helpers import certificate_material
 from lxml import etree
@@ -121,3 +121,23 @@ def test_service_status_is_read_only_and_checks_environment(client_name, tp_amb)
     with pytest.raises(SefazTransportError):
         parse_reply(f'<retConsStatServ xmlns="{NS}"><tpAmb>9</tpAmb><cStat>107</cStat></retConsStatServ>'.encode(),
                     "", kind="status", expected_environment=tp_amb)
+
+
+@pytest.mark.parametrize("method,description,value,expected", [
+    ("90", "", "0.00", None),
+    ("99", "<xPag>Outros</xPag>", "20.00", None),
+    ("90", "<xPag>Outros</xPag>", "0.00", "442"),
+    ("01", "<xPag/>", "10.00", "442"),
+    ("99", "", "10.00", "441"),
+    ("90", "", "20.00", "0,00"),
+])
+def test_preflight_checks_each_payment_in_the_xml(method, description, value, expected):
+    xml = (f'<NFe xmlns="{NS}"><infNFe><pag>'
+           '<detPag><tPag>01</tPag><vPag>10.00</vPag></detPag>'
+           f'<detPag><tPag>{method}</tPag>{description}<vPag>{value}</vPag></detPag>'
+           '</pag></infNFe></NFe>')
+    if expected:
+        with pytest.raises(ValueError, match="Pagamento 2: .*" + expected):
+            check_signed_payments(xml)
+    else:
+        check_signed_payments(xml)

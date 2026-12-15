@@ -21,7 +21,7 @@ from app.models.nfe_issuance import (
     NfeIssuanceAttempt,
     NfeIssuanceEvent,
 )
-from app.models.sefaz_endpoint import SefazEndpoint
+from app.models.sefaz_endpoint import SefazAuthorizerServices, SefazEndpoint
 from tests.helpers import StaticCertificateVault, certificate_material
 
 
@@ -171,7 +171,7 @@ def test_duimp_fetch_failure_retains_diagnostic_after_rollback(
     [("SP", "35", False), ("SP", "35", True), ("SC", "42", True)],
     ids=["sp-timeout-consulta", "sp-autorizacao-sincrona", "sc-autorizacao-sincrona"],
 )
-def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cuf, direct_reply):
+def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cuf, direct_reply, monkeypatch):
     client, headers, importer_id = api
 
     profile = client.put(
@@ -349,7 +349,7 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cu
     assert unsigned_preview.status_code == 200
     assert unsigned_preview.data.startswith(b"%PDF-")
     assert xsd_body["schema"] == {
-        "package": "PL_010e_v1.02",
+        "package": "PL_010i_v1.02",
         "file": "nfe_v4.00.xsd",
     }
 
@@ -594,7 +594,53 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cu
         assert "certificate_ref" not in events[0].event_metadata
         assert "password_ref" not in events[0].event_metadata
 
-    # No network call can occur while the production switch is disabled.
+    # Com a transmissão bloqueada, só a consulta explícita de status usa a rede.
+    with client.application.app_context():
+        url = "https://sefaz.example.invalid/"
+        db.session.add(SefazEndpoint(
+            cuf=cuf, uf=uf, authorizer=uf, active=True, updated_at=datetime.utcnow(),
+            authorization_url=url+"authorize", receipt_url=url+"receipt", protocol_url=url+"protocol",
+        ))
+        db.session.add(SefazAuthorizerServices(
+            authorizer=uf, hom_authorization_url=url+"hom", hom_receipt_url=url+"receipt",
+            hom_protocol_url=url+"protocol", hom_status_url=url+"2", production_status_url=url+"1",
+        ))
+        db.session.commit()
+
+    calls = []
+
+    def probe(session, endpoint, *, data, **kwargs):
+        ns = "{http://www.portalfiscal.inf.br/nfe}"
+        payload = ET.fromstring(data).find(".//" + ns + "consStatServ")
+        environment = payload.findtext(ns + "tpAmb")
+        assert endpoint == url + environment
+        assert [node.text for node in payload] == [environment, cuf, "STATUS"]
+        assert b"enviNFe" not in data and xml_body["access_key"].encode() not in data
+        calls.append(environment)
+        if len(calls) > 2:
+            return SimpleNamespace(status_code=503, content=b"")
+        return SimpleNamespace(status_code=200, content=(
+            f'<retConsStatServ xmlns="{ns[1:-1]}"><tpAmb>{environment}</tpAmb>'
+            '<cStat>107</cStat><xMotivo>Em operacao</xMotivo></retConsStatServ>'
+        ).encode())
+
+    path = f"/nfe-drafts/{draft_id}/sefaz/connection/"
+    with monkeypatch.context() as patch:
+        patch.setattr("requests.sessions.Session.post", probe)
+        assert client.post(path+"outro", headers=headers).status_code == 400
+        for target in ("homologacao", "producao"):
+            check = client.post(path+target, headers=headers)
+            assert check.status_code == 200, check.get_json()
+            assert check.get_json() == {
+                "environment": target, "cuf": cuf, "code": "107", "message": "Em operacao",
+            }
+        assert client.post(path+"producao", headers=headers).status_code == 503
+        assert calls == ["2", "1", "1"]
+    after = client.get(f"/nfe-drafts/{draft_id}/sefaz", headers=headers).get_json()
+    assert after["status"] == "signed" and not after["enabled"]
+    assert len(after["attempts"]) == 1 and not after["protocol_number"]
+
+    # A autorização permanece bloqueada.
     disabled = client.post(f"/nfe-drafts/{draft_id}/sefaz/transmit", headers=headers)
     assert disabled.status_code == 400
     assert client.get(f"/nfe-drafts/{draft_id}/sefaz/danfe", headers=headers).status_code == 400
