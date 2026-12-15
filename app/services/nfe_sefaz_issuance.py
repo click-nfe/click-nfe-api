@@ -22,11 +22,13 @@ from app.services.nfe_sefaz import (
 
 
 class SefazIssuanceService:
-    def __init__(self, draft_service, client: SefazClient, *, enabled: bool, pilot_importers: str = "", production_ufs: str = ""):
+    def __init__(self, draft_service, client: SefazClient, *, enabled: bool, pilot_importers: str = "",
+                 production_ufs: str = "", pilot_draft_id: str = ""):
         self.drafts = draft_service
         self.client = client
         self.enabled = enabled
         self.production_ufs = production_ufs
+        self.pilot_draft_id = pilot_draft_id
         self.pilot_importers = {item.strip().lower() for item in pilot_importers.split(",")} if pilot_importers else set()
 
     def _blocked_reason(self, draft, state):
@@ -42,6 +44,8 @@ class SefazIssuanceService:
             return "A UF do emitente ainda não foi liberada para transmissão em produção."
         if self.pilot_importers and str(draft.importer_id).lower() not in self.pilot_importers:
             return "Emitente não habilitado para o piloto de transmissão em produção."
+        if self.pilot_draft_id and str(draft.id) != self.pilot_draft_id:
+            return "Apenas a NF-e selecionada para o piloto pode ser transmitida."
         try:
             self.client.endpoint(state, "authorization")
         except SefazConfigurationError as exc:

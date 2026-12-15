@@ -503,6 +503,17 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cu
     assert stale_signature_response.status_code == 400
     assert "mais recente" in stale_signature_response.get_json()["message"]
 
+    legacy = holder == "00000000000272" and uf == "SP" and direct_reply
+    if legacy:
+        from app.services.nfe_xml_signer import NfeXmlSigner
+
+        class LegacySigner(NfeXmlSigner):
+            @staticmethod
+            def _canonicalize(element):
+                # Inconsistent canonical bytes during both signing and internal checks.
+                return NfeXmlSigner._canonicalize(element).replace(b">", b' xmlns="">', 1)
+
+        client.application.config["NFE_XML_SIGNER"] = LegacySigner()
     signature_response = client.post(
         f"/nfe-drafts/{draft_id}/xml-versions/{xml_version_id}/sign",
         headers=headers,
@@ -512,6 +523,7 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cu
         signature_response.get_json()
     )
     signature_body = signature_response.get_json()
+    client.application.config.pop("NFE_XML_SIGNER", None)
     signed_version = signature_body["xml_version"]
     signed_version_id = signed_version["id"]
     assert signature_body["replayed"] is False
@@ -594,6 +606,9 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cu
         assert "certificate_ref" not in events[0].event_metadata
         assert "password_ref" not in events[0].event_metadata
 
+    if legacy:
+        _exercise_signature_repair(client, draft_id, importer_id, xml_body["access_key"], monkeypatch)
+
     # Com a transmissão bloqueada, só a consulta explícita de status usa a rede.
     with client.application.app_context():
         url = "https://sefaz.example.invalid/"
@@ -647,7 +662,7 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cu
     after = client.get(f"/nfe-drafts/{draft_id}/sefaz", headers=headers).get_json()
     assert after["status"] == "signed" and not after["enabled"]
     assert after["last_response_code"] is None and after["last_response_message"] is None
-    assert len(after["attempts"]) == 1 and not after["protocol_number"]
+    assert len(after["attempts"]) == (2 if legacy else 1) and not after["protocol_number"]
 
     # A autorização permanece bloqueada.
     disabled = client.post(f"/nfe-drafts/{draft_id}/sefaz/transmit", headers=headers)
@@ -698,6 +713,11 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cu
     assert client.post(f"/nfe-drafts/{draft_id}/sefaz/transmit", headers=headers).status_code == 400
     assert fake.posts == 0
     client.application.config["NFE_SEFAZ_PILOT_IMPORTER_IDS"] = str(importer_id)
+    client.application.config["NFE_SEFAZ_PILOT_DRAFT_ID"] = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+    assert not client.get(f"/nfe-drafts/{draft_id}/sefaz", headers=headers).get_json()["enabled"]
+    assert client.post(f"/nfe-drafts/{draft_id}/sefaz/transmit", headers=headers).status_code == 400
+    assert fake.posts == 0
+    client.application.config["NFE_SEFAZ_PILOT_DRAFT_ID"] = draft_id
     outcome = client.post(f"/nfe-drafts/{draft_id}/sefaz/transmit", headers=headers)
     if direct_reply:
         assert outcome.status_code == 200 and outcome.get_json()["status"] == "authorized"
@@ -730,6 +750,64 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cu
     assert page_box.width > page_box.height
     assert f"DANFE-{key}.pdf" in danfe.headers["Content-Disposition"]
     assert danfe.headers["Cache-Control"] == "no-store"
+
+
+def _exercise_signature_repair(client, draft_id, importer_id, key, monkeypatch):
+    import json
+    from hashlib import sha256
+    from app.models.import_process import NfeXmlVersion
+    from app.services.nfe_xml_signer import NfeXmlSigner
+
+    draft_uuid = UUID(draft_id)
+    rows = NfeXmlVersion.query.filter_by(nfe_draft_id=draft_uuid)
+    issuance = NfeIssuance.query.filter_by(nfe_draft_id=draft_uuid).one()
+    source = rows.filter_by(version_number=2, xml_type="unsigned").one().xml_content
+    old = rows.filter_by(version_number=2, xml_type="signed").one().xml_content
+    origin = sha256(source.encode()).hexdigest()
+    args = ["sefaz", "reparar-assinatura", "--org", str(issuance.organization_id),
+            "--cliente", importer_id, "--rascunho", draft_id, "--chave", key, "--versao", "2",
+            "--sha256-origem", origin]
+    runner = client.application.test_cli_runner()
+    check = runner.invoke(args=args)
+    assert check.exit_code == 0, (check.output, check.exception)
+    assert json.loads(check.output)["assinatura_valida"] is False
+    assert runner.invoke(args=[*args[:-1], "0"*64, "--aplicar"]).exit_code != 0
+    issuance.receipt_number = "123456"
+    db.session.commit()
+    assert "recibo" in runner.invoke(args=[*args, "--aplicar"]).output
+    issuance.receipt_number = None
+    db.session.commit()
+    attempt = issuance.attempts[0]
+    attempt.operation = "authorization"
+    db.session.commit()
+    assert "tentativa" in runner.invoke(args=[*args, "--aplicar"]).output
+    attempt.operation = "signature"
+    db.session.commit()
+
+    def unavailable(*args, **kwargs):
+        from app.services.nfe_xml_signer import NfeXmlSignatureError
+        raise NfeXmlSignatureError("A1 indisponível")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(NfeXmlSigner, "sign", unavailable)
+        assert "A1" in runner.invoke(args=[*args, "--aplicar"]).output
+    assert rows.filter_by(version_number=3).count() == 0
+    assert len(issuance.attempts) == 1 and not issuance.last_error_code
+    result = runner.invoke(args=[*args, "--aplicar"])
+    assert result.exit_code == 0, (result.output, result.exception)
+    assert json.loads(result.output)["versao"] == 3
+    assert rows.filter_by(version_number=2, xml_type="signed").one().xml_content == old
+    assert rows.filter_by(version_number=3, xml_type="unsigned").one().xml_content == source
+    signed = rows.filter_by(version_number=3, xml_type="signed").one()
+    assert signed.access_key == key and signed.xml_content != old
+    NfeXmlSigner().verify(signed.xml_content, expected_cnpj=key[6:20])
+    assert runner.invoke(args=[*args, "--aplicar"]).exit_code != 0
+    args[-3] = "3"
+    assert "já válida" in runner.invoke(args=[*args, "--aplicar"]).output
+    assert rows.filter_by(version_number=4).count() == 0
+    assert issuance.status == "signed" and len(issuance.events) == 2
+    assert any(e.event_metadata.get("signature_repair", {}).get("previous_version") == 2
+               for e in issuance.events)
 
 
 def test_tax_rule_conflict_is_rejected_and_diagnosed(api):

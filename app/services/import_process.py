@@ -4830,7 +4830,9 @@ class ImportNfeService:
             xml_version=xml_version,
             certificate=certificate,
         )
+        return self._sign_and_record(draft, xml_version, certificate, issuance)
 
+    def _sign_and_record(self, draft, xml_version, certificate, issuance, *, repair=None):
         attempt = self._start_signature_attempt(
             issuance=issuance,
             xml_version=xml_version,
@@ -4909,8 +4911,10 @@ class ImportNfeService:
                 getattr(previous_status, "value", previous_status)
             ),
             current_status="signed",
-            reason="Assinatura XMLDSig concluída.",
+            reason=("Correção da assinatura C14N sem alteração fiscal."
+                    if repair else "Assinatura XMLDSig concluída."),
             event_metadata={
+                **({"signature_repair": repair} if repair else {}),
                 "unsigned_xml_version_id": str(xml_version.id),
                 "signed_xml_version_id": str(signed_version.id),
                 "certificate_fingerprint_sha256": (

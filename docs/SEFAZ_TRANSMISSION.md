@@ -81,7 +81,28 @@ flask --app wsgi sefaz catalogo --uf SP
 
 O deploy **não libera novos envios** por padrão. São necessários: chave global ligada, sigla da UF em `NFE_SEFAZ_PRODUCTION_UFS`, rota ativa e, para piloto, cliente em `NFE_SEFAZ_PILOT_IMPORTER_IDS`. A lista de UFs vazia bloqueia novos envios; a lista de clientes vazia **não** limita por cliente. Não há curinga. Exemplo **somente depois da homologação**: começar com `NFE_SEFAZ_PRODUCTION_UFS=SC` e o UUID do cliente piloto; para incorporar SP após seu ensaio, usar `SC,SP`. A flag global é `NFE_SEFAZ_TRANSMISSION_ENABLED`. Conferir a série e a última numeração utilizada nos demais sistemas e escolher uma operação ainda não autorizada. O primeiro envio real exige ação explícita de um administrador na etapa 9.
 
-Para suspender novos envios de uma UF, retire-a da lista e mantenha a chave global ligada para reconciliar tentativas pendentes. O override legado `NFE_SEFAZ_PRODUCTION_ENDPOINTS_JSON` vale somente para as rotas de produção e não libera PR nem UFs fora da lista.
+Para o primeiro envio, restrinja também `NFE_SEFAZ_PILOT_DRAFT_ID` ao UUID de **um** rascunho.
+O controle é cumulativo com UF e cliente e vale para a exibição e o POST de transmissão.
+Vazio não restringe por rascunho. Para suspender novos envios de uma UF, retire-a da lista e mantenha a chave global ligada para reconciliar tentativas pendentes. O override legado `NFE_SEFAZ_PRODUCTION_ENDPOINTS_JSON` vale somente para as rotas de produção e não libera PR nem UFs fora da lista.
+
+### Reassinar uma versão afetada pela canonicalização antiga
+
+Em um processo de manutenção com transmissão desligada, confira o SHA-256 do XML
+original **não assinado** em uma fonte independente (por exemplo, o registro do ensaio).
+O comando confere o par de XMLs e o evento da assinatura. Não executa chamadas à SEFAZ.
+
+```bash
+flask --app wsgi sefaz reparar-assinatura --org "$ORG_ID" --cliente "$CLIENTE_ID" \
+  --rascunho "$DRAFT_ID" --chave "$CHAVE" --versao "$VERSAO" --sha256-origem "$SHA256_ORIGEM"
+```
+
+Por padrão apenas inspeciona. Somente para divergência do digest anterior ao primeiro envio,
+repita com `--aplicar` para gerar o próximo par de versões com os mesmos dados fiscais,
+chave e certificado. A emissão e sua identidade original são mantidas. A operação usa
+uma transação com bloqueio e registra a execução do Job no evento. Não é um fluxo para
+rejeições de produção. Se a operação for interrompida, confira a versão mais recente.
+Antes de abrir a etapa 9, valide o novo XML, o credenciamento de produção e a ausência
+de emissão em outro sistema. O protocolo de homologação não acompanha a NF-e real.
 
 ## Fluxo por filha
 
