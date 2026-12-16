@@ -47,9 +47,9 @@ O autorizador é escolhido pelo **estado do emitente** do XML (cUF e prefixo da 
 | Próprio | AM, BA, GO, MG, MS, MT, PE, RS, **SP** |
 | SVRS | AC, AL, AP, CE, DF, ES, PA, PB, PI, RJ, RN, RO, RR, **SC**, SE, TO |
 | SVAN | MA |
-| Paraná | Mantém o cadastro legado para consultas de envios anteriores; novos envios bloqueados na aplicação, mesmo se PR constar na lista. |
+| Paraná | PR (41) — autorizador próprio; exige grupo ZD, identificador e hash do CSRT. |
 
-A revisão Alembic `634d29af41ce` adiciona a tabela `sefaz_authorizer_services`, com os endereços de homologação e de consulta de status dos 11 autorizadores usados pelas 26 UFs. Preserva as linhas de produção, overrides e inativações existentes. Não há fallback entre produção e homologação. O deploy precisa aplicar a migration antes de usar o novo catálogo. Para conferir o banco efetivo, sem fazer chamada externa:
+A revisão Alembic `634d29af41ce` adiciona a tabela `sefaz_authorizer_services`, com os endereços de homologação e de consulta de status dos 11 autorizadores originais. A revisão `a7d14e03796c` inclui o Paraná como 12º autorizador, totalizando 27 UFs. Preserva as linhas de produção, overrides e inativações existentes. Não há fallback entre produção e homologação. O deploy precisa aplicar a migration antes de usar o novo catálogo. Para conferir o banco efetivo, sem fazer chamada externa:
 
 ```sh
 flask --app wsgi sefaz catalogo
@@ -57,7 +57,67 @@ flask --app wsgi sefaz catalogo --uf SC
 flask --app wsgi sefaz catalogo --uf SP
 ```
 
-## Homologar primeiro SC e SP
+## Responsável técnico e CSRT do Paraná
+
+Para AM, MS, PE, PR, SC e TO (ZD01-10 da NT 2018.005), configure o grupo
+`infRespTec` com os dados do **fornecedor do software**. A API usa a UF do
+emitente e não aceita esse cadastro a partir do rascunho. As demais UFs não
+recebem esse grupo. No PR, confira antes:
+
+1. Cadastro da fornecedora e do sistema para emissão de NF-e modelo 55 no Receita/PR.
+2. No UPD → Sistema → CSRT, consultar os tokens ativos. Identificador com dois dígitos.
+3. O estabelecimento (ou representante) solicita uso em UPD → Autorização de Uso →
+   Cadastro de Autorização de Uso. A fornecedora confere e reconhece o estabelecimento
+   em UPD → Sistema → Reconhecimento do Usuário. Confirmar o vínculo antes da operação real.
+4. [Regras de credenciamento](https://sped.fazenda.pr.gov.br/NFe/Pagina/Regras-de-Credenciamento),
+   [CSRT](https://sped.fazenda.pr.gov.br/NFe/Pagina/CSRT) e
+   [perguntas e respostas do UPD](https://atendimento.fazenda.pr.gov.br/sacsefa/portal/assuntosReferente/25).
+
+No Secret Manager, criar um segredo de aplicação (ex.: `click-nfe-resp-tec`).
+Gravar um objeto JSON com estes campos, todos como strings; nunca colocar a
+credencial literal em Git, em comandos do shell ou no frontend:
+
+| Campo | Valor |
+| --- | --- |
+| cnpj | CNPJ da fornecedora conforme cadastro da Receita/PR |
+| contato | nome da pessoa de contato |
+| email | e-mail técnico |
+| fone | DDD e telefone, somente dígitos |
+| id_csrt | identificador ativo, dois dígitos (apenas PR) |
+| csrt | segredo do fornecedor, de 16 a 36 caracteres alfanuméricos (apenas PR) |
+
+Para as demais UFs que exigem o grupo, os dois últimos campos podem ser omitidos.
+Conceder à conta de execução leitura apenas deste segredo e vincular uma versão
+específica como `NFE_RESP_TEC_JSON` na API e no Job isolado de homologação.
+Não é necessário alterar o Job de migrações. O token não vai no XML.
+O hash é Base64(SHA-1(CSRT + chave)), sobre o digest binário. A cópia de
+homologação recalcula o hash com a nova chave antes de assinar. Uma nota antiga
+com grupo ausente ou divergente não segue para autorização. Antes de rotacionar
+o CSRT, concluir notas assinadas e verificar se há pendências. Não editar XML assinado.
+
+### Encerrar o piloto de uma nota
+
+Na conta autorizada do projeto, conferir a revisão e o catálogo após a migração:
+`flask --app wsgi sefaz catalogo` no ambiente da API com acesso ao banco.
+A lista a seguir é a **cobertura técnica**, não um registro de homologações.
+Retirar UFs não liberadas pela operação. Para usar todas, após as conferências:
+
+```bash
+gcloud run services update click-nfe-api \
+  --project=click-nfe-project --region=southamerica-east1 \
+  --remove-env-vars=NFE_SEFAZ_PILOT_IMPORTER_IDS,NFE_SEFAZ_PILOT_DRAFT_ID \
+  --update-env-vars='^@^NFE_SEFAZ_TRANSMISSION_ENABLED=true@NFE_SEFAZ_PRODUCTION_UFS=AC,AL,AM,AP,BA,CE,DF,ES,GO,MA,MG,MS,MT,PA,PB,PE,PI,PR,RJ,RN,RO,RR,RS,SC,SE,SP,TO' \
+  --update-secrets=NFE_RESP_TEC_JSON=click-nfe-resp-tec:1
+```
+
+Ajustar nome e versão do segredo para os efetivamente provisionados.
+O comando cria uma revisão e libera todos os administradores habilitados em
+suas organizações, sem enviar notas. Continuam valendo a ação manual, as
+rotas ativas e as verificações fiscais. Para pausar novos envios sem bloquear
+consultas pendentes, deixar a chave global ligada e remover
+`NFE_SEFAZ_PRODUCTION_UFS` do serviço. Não abrir o envio de teste no serviço web.
+
+## Homologar por UF e estabelecimento
 
 1. Usar um estabelecimento emitente da UF correspondente, com IE, credenciamento para NF-e modelo 55 e A1 cadastrado na Click. O desembaraço em SP de uma importadora catarinense continua indo pela SVRS. A configuração fiscal e a numeração da NF-e devem ser conferidas com o emitente.
 2. Consultar **status**, sem enviar NF-e, reservar número ou alterar emissão. Os comandos usam UUIDs de organização/cliente e o certificado do cofre. `107` indica serviço em operação; não comprova credenciamento nem autorização de uma nota. Repetir com o emitente de SP. A opção explícita `--ambiente producao` consulta **somente status**, mesmo com a transmissão desligada.
@@ -83,7 +143,7 @@ O deploy **não libera novos envios** por padrão. São necessários: chave glob
 
 Para o primeiro envio, restrinja também `NFE_SEFAZ_PILOT_DRAFT_ID` ao UUID de **um** rascunho.
 O controle é cumulativo com UF e cliente e vale para a exibição e o POST de transmissão.
-Vazio não restringe por rascunho. Para suspender novos envios de uma UF, retire-a da lista e mantenha a chave global ligada para reconciliar tentativas pendentes. O override legado `NFE_SEFAZ_PRODUCTION_ENDPOINTS_JSON` vale somente para as rotas de produção e não libera PR nem UFs fora da lista.
+Vazio não restringe por rascunho. Para suspender novos envios de uma UF, retire-a da lista e mantenha a chave global ligada para reconciliar tentativas pendentes. O override legado `NFE_SEFAZ_PRODUCTION_ENDPOINTS_JSON` vale somente para as rotas de produção e não libera UFs fora da lista.
 
 ### Reassinar uma versão afetada pela canonicalização antiga
 

@@ -20,6 +20,7 @@ from lxml import etree
 
 from .nfe_access_key_service import NfeAccessKeyService
 from .nfe_payment import payment_errors
+from .nfe_technical_contact import REQUIRED, TechnicalContactError, validate_group
 from .fiscal_certificate import CertificateMaterial, FiscalCertificateError
 
 NS = "http://www.portalfiscal.inf.br/nfe"
@@ -115,12 +116,10 @@ def allowed_production_states(setting: str) -> set[str]:
     codes = NfeAccessKeyService.UF_CODE_MAP
     if not ufs <= codes.keys():
         raise SefazConfigurationError("UF inválida em NFE_SEFAZ_PRODUCTION_UFS.")
-    return {codes[uf] for uf in ufs if uf != "PR"}
+    return {codes[uf] for uf in ufs}
 
 
 def require_supported_state(state):
-    if state == "41":
-        raise SefazConfigurationError("Paraná: novos envios bloqueados até a liberação da Receita Estadual.")
     if state not in NfeAccessKeyService.UF_CODE_MAP.values():
         raise SefazConfigurationError("UF do emitente desconhecida.")
 
@@ -144,6 +143,15 @@ def signed_identity(signed_xml: str, *, expected_environment: str = "1") -> tupl
     if NfeAccessKeyService.UF_CODE_MAP.get(issuer_uf) != state or not key.startswith(state):
         raise SefazConfigurationError("A UF da chave difere da UF do emitente.")
     return key, state, environment
+
+
+def check_technical_contact(xml, state, key):
+    if state not in REQUIRED:
+        return
+    try:
+        validate_group(_xml(xml).find(f"{{{NS}}}infNFe"), state, key)
+    except TechnicalContactError as exc:
+        raise SefazConfigurationError(str(exc)) from exc
 
 
 def check_signed_payments(signed_xml: str) -> None:
@@ -288,6 +296,7 @@ class SefazClient:
     def authorize(self, signed_xml: str, material: CertificateMaterial) -> SefazReply:
         key, state, _ = signed_identity(signed_xml, expected_environment=self.environment)
         require_supported_state(state)
+        check_technical_contact(signed_xml, state, key)
         payload = etree.Element(f"{{{NS}}}enviNFe", nsmap={None: NS}, versao="4.00")
         etree.SubElement(payload, f"{{{NS}}}idLote").text = str(int.from_bytes(os.urandom(6), "big"))
         etree.SubElement(payload, f"{{{NS}}}indSinc").text = "1"
@@ -375,7 +384,7 @@ class HomologationClient(SefazClient):
 
         pairs = SefazEndpoint.query.join(
             SefazAuthorizerServices, SefazEndpoint.authorizer == SefazAuthorizerServices.authorizer,
-        ).add_entity(SefazAuthorizerServices).filter(SefazEndpoint.cuf != "41", SefazEndpoint.active.is_(True))
+        ).add_entity(SefazAuthorizerServices).filter(SefazEndpoint.active.is_(True))
         endpoints = {
             uf.cuf: {operation: getattr(authorizer, f"hom_{operation}_url")
                      for operation in ("authorization", "receipt", "protocol", "status")}

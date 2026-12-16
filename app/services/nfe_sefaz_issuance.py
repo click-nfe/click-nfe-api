@@ -14,10 +14,11 @@ from app.models.nfe_issuance import (
     NfeIssuanceAttempt, NfeIssuanceEvent, NfeProtocol, NfeProtocolType,
 )
 from app.services.fiscal_certificate import A1CertificateInspector
+from app.services.nfe_technical_contact import TechnicalContactError, fields as technical_fields
 from app.services.nfe_sefaz import (
     SefazClient, SefazConfigurationError, SefazReply, SefazTransportError,
     allowed_production_states, authorized_xml, check_signed_payments, require_supported_state,
-    signed_identity, status_client,
+    signed_identity, status_client, check_technical_contact,
 )
 
 
@@ -32,8 +33,6 @@ class SefazIssuanceService:
         self.pilot_importers = {item.strip().lower() for item in pilot_importers.split(",")} if pilot_importers else set()
 
     def _blocked_reason(self, draft, state):
-        if state == "41":
-            return "Paraná: novos envios bloqueados até a liberação da Receita Estadual."
         if not self.enabled:
             return "Transmissão SEFAZ desabilitada."
         try:
@@ -48,7 +47,8 @@ class SefazIssuanceService:
             return "Apenas a NF-e selecionada para o piloto pode ser transmitida."
         try:
             self.client.endpoint(state, "authorization")
-        except SefazConfigurationError as exc:
+            technical_fields(state, None)
+        except (SefazConfigurationError, TechnicalContactError) as exc:
             return str(exc)
         return None
 
@@ -204,6 +204,7 @@ class SefazIssuanceService:
         reason = self._blocked_reason(draft, state)
         if reason:
             raise SefazConfigurationError(reason)
+        check_technical_contact(xml.xml_content, state, key)
         self.drafts.ensure_authorization_ready(draft)
         material = self._preflight(draft, issuance, xml)
         # Commit the intent before network I/O. A concurrent request cannot send again.

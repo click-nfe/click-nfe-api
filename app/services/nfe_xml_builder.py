@@ -7,6 +7,7 @@ from typing import Any
 from xml.etree import ElementTree as ET
 
 from app.services.nfe_xml_text import xml_text
+from app.services.nfe_technical_contact import fields as technical_fields
 
 
 class NfeXmlBuildError(ValueError):
@@ -50,6 +51,13 @@ class NfeXmlBuilder:
         self._build_transport(inf_nfe, payload.get("transport") or {})
         self._build_payment(inf_nfe, payload.get("payment") or {}, payload.get("totals") or {})
         self._build_additional_info(inf_nfe, payload.get("additional_info") or {})
+
+        if access_key:
+            contact = technical_fields(access_key[:2], access_key, required=False)
+            if contact:
+                group = ET.SubElement(inf_nfe, self._tag("infRespTec"))
+                for name, value in contact.items():
+                    self._text(group, name, value)
 
         return ET.tostring(
             nfe,

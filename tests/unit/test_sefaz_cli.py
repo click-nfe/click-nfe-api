@@ -14,16 +14,20 @@ import pytest
 
 
 @pytest.mark.parametrize("uf,cuf,host", [("SP", "35", "homologacao.nfe.fazenda.sp.gov.br"),
-                                        ("SC", "42", "nfe-homologacao.svrs.rs.gov.br")])
+                                        ("SC", "42", "nfe-homologacao.svrs.rs.gov.br"),
+                                        ("PR", "41", "homologacao.nfe.sefa.pr.gov.br")])
 def test_pilot_round_trip_and_guards(tmp_path, monkeypatch, uf, cuf, host):
     data = payload()
-    data["issuer"]["address"].update(state=uf, city_code="3550308" if uf == "SP" else "4208203")
+    data["issuer"]["address"].update(state=uf, city_code={"SP": "3550308", "SC": "4208203", "PR": "4106902"}[uf])
     data["document"]["state_code"] = cuf
     original = NfeXmlBuilder().build(data, access_key=cuf + "1" * 42)
     source, out = tmp_path / "origem.xml", tmp_path / "teste.xml"
     source.write_text(original, encoding="utf-8")
     app = Flask(__name__)
-    app.config.update(NFE_SEFAZ_TIMEOUT_SECONDS=2)
+    app.config.update(NFE_SEFAZ_TIMEOUT_SECONDS=2, NFE_RESP_TEC_JSON=(
+        '{"cnpj":"11222333000181","contato":"Teste","email":"dev@example.org","fone":"4130000000",'
+        '"id_csrt":"01","csrt":"G8063VRTNDMO886SFNK5LDUDEI24XJ22YIPO"}'
+    ))
     app.cli.add_command(pilot.cli)
     cli = app.test_cli_runner()
     scope = ["--org", str(uuid4()), "--cliente", str(uuid4())]
@@ -39,6 +43,12 @@ def test_pilot_round_trip_and_guards(tmp_path, monkeypatch, uf, cuf, host):
     signed = out.read_text(encoding="utf-8")
     key, state, environment = signed_identity(signed, expected_environment="2")
     assert source.read_text(encoding="utf-8") == original
+    if uf == "PR":
+        import base64
+        import hashlib
+        token = "G8063VRTNDMO886SFNK5LDUDEI24XJ22YIPO"
+        expected = base64.b64encode(hashlib.sha1((token + key).encode()).digest()).decode()
+        assert expected in signed and token not in signed
     assert (state, environment, key[22:34]) == (cuf, "2", "002000000003")
     assert etree.fromstring(signed.encode()).findtext(f".//{{{NS}}}dest/{{{NS}}}xNome") == pilot.HOM_NAME
     with pytest.raises(SefazConfigurationError):
