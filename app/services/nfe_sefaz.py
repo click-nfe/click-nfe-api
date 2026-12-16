@@ -19,6 +19,7 @@ from cryptography.hazmat.primitives.serialization import pkcs12
 from lxml import etree
 
 from .nfe_access_key_service import NfeAccessKeyService
+from .nfe_icms import validate_regime
 from .nfe_payment import payment_errors
 from .nfe_technical_contact import REQUIRED, TechnicalContactError, validate_group
 from .fiscal_certificate import CertificateMaterial, FiscalCertificateError
@@ -156,6 +157,25 @@ def check_technical_contact(xml, state, key):
         validate_group(_xml(xml).find(f"{{{NS}}}infNFe"), state, key)
     except TechnicalContactError as exc:
         raise SefazConfigurationError(str(exc)) from exc
+
+
+def check_signed_icms(signed_xml: str) -> None:
+    root = _xml(signed_xml)
+    ns = {"n": NS}
+    crt = root.findtext(".//n:emit/n:CRT", namespaces=ns)
+    for index, item in enumerate(root.findall(".//n:det", ns), 1):
+        group = item.find("n:imposto/n:ICMS/*", ns)
+        if group is None:
+            continue  # Item sem ICMS, por exemplo ISSQN.
+        csosn = group.findtext("n:CSOSN", namespaces=ns)
+        try:
+            validate_regime(crt, group.findtext("n:CST", namespaces=ns), csosn)
+        except ValueError as exc:
+            raise SefazConfigurationError(f"Item {index}: {exc}") from exc
+        if csosn:
+            expected = "ICMSSN900" if csosn == "900" else "ICMSSN102"
+            if group.tag != f"{{{NS}}}{expected}":
+                raise SefazConfigurationError(f"Item {index}: grupo de ICMS incompatível com o CSOSN.")
 
 
 def check_signed_payments(signed_xml: str) -> None:
@@ -302,6 +322,7 @@ class SefazClient:
         key, state, _ = signed_identity(signed_xml, expected_environment=self.environment)
         require_supported_state(state)
         check_technical_contact(signed_xml, state, key)
+        check_signed_icms(signed_xml)
         payload = etree.Element(f"{{{NS}}}enviNFe", nsmap={None: NS}, versao="4.00")
         etree.SubElement(payload, f"{{{NS}}}idLote").text = str(int.from_bytes(os.urandom(6), "big"))
         etree.SubElement(payload, f"{{{NS}}}indSinc").text = "1"

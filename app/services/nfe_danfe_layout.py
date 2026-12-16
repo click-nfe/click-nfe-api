@@ -72,9 +72,11 @@ def _product_row(product, detail):
         values.append((label, _text(group, "v" + suffix)))
     rates.append(("IS", tax("IS/pIS")))
     values.append(("IS", tax("IS/vIS")))
+    csosn = tax("ICMS/*/CSOSN")
+    code = (tax("ICMS/*/orig") + csosn) if csosn else product.cst
     return (
         f"{product.code} - {product.description}\n{' '.join(codes)}".rstrip(),
-        f"{product.cst}\n{product.cfop}", f"{product.qty}\n{product.unid}", product.unit_price,
+        f"{code}\n{product.cfop}", f"{product.qty}\n{product.unid}", product.unit_price,
         product.total_price, _lines(bases), _lines(rates, rate=True), _lines(values),
     )
 

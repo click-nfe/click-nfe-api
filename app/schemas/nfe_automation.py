@@ -2,6 +2,7 @@ from decimal import Decimal, InvalidOperation
 
 from marshmallow import EXCLUDE, Schema, ValidationError, fields, validate, validates_schema
 
+from ..services.nfe_icms import validate_rule_icms
 from ..models import FiscalEnvironment, ImportPurpose
 from ..nfe_reference import NFE_TRANSPORT_MODE_CODES
 from .import_process import (
@@ -165,6 +166,14 @@ class ClientImportTaxRuleSchema(Schema):
                 "Redução de base e diferimento de ICMS não podem ser aplicados simultaneamente.",
                 field_name="configuration_json",
             )
+
+        if data.get("tax_regime") == "1" or configuration.get("icms_csosn"):
+            # PATCH pode omitir o regime; o serviço confere o registro mesclado.
+            try:
+                validate_rule_icms(data.get("tax_regime", "1"), configuration)
+            except ValueError as exc:
+                raise ValidationError(str(exc), field_name="configuration_json") from exc
+            return
 
         cst = str(configuration.get("icms_cst") or "90").zfill(2)
         supported_csts = {

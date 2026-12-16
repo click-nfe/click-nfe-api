@@ -63,6 +63,7 @@ from app.services.import_tax_calculator import ImportTaxCalculator
 from app.services.nfe_issuance_state import NfeIdempotency
 from app.services import exporter_context
 from app.services.nfe_context import NfeContextResolver
+from app.services.nfe_icms import validate_regime, validate_rule_icms
 from app.services.nfe_payment import payment_errors
 from app.services.nfe_xml_builder import NfeXmlBuilder
 from app.services.simplified_issuance import draft_defaults, reconcile
@@ -1692,7 +1693,11 @@ class ImportNfeService:
             reasons.append("issuer_state")
         if rule.import_purpose != import_purpose:
             reasons.append("import_purpose")
-        if rule.tax_regime and rule.tax_regime != tax_regime:
+        has_csosn = bool((rule.configuration_json or {}).get("icms_csosn"))
+        if (
+            (rule.tax_regime and rule.tax_regime != tax_regime)
+            or (tax_regime == "1") != has_csosn
+        ):
             reasons.append("tax_regime")
         if rule.import_modality and rule.import_modality != import_modality:
             reasons.append("import_modality")
@@ -1759,6 +1764,7 @@ class ImportNfeService:
 
     @staticmethod
     def _validate_import_tax_rule(rule: ClientImportTaxRule) -> None:
+        validate_rule_icms(rule.tax_regime, rule.configuration_json or {})
         if (
             rule.effective_from
             and rule.effective_until
@@ -1970,7 +1976,10 @@ class ImportNfeService:
                 continue
             item = config["items"][index]
             taxes = {k: v for k, v in (item.get("tax_configuration") or {}).items() if v != ""}
-            if not (item.get("cfop") and item.get("import_purpose") and taxes.get("icms_cst")):
+            if not (
+                item.get("cfop") and item.get("import_purpose")
+                and (taxes.get("icms_cst") or taxes.get("icms_csosn"))
+            ):
                 continue
             row = self.item_classification_query_for_current_user().filter(
                 NfeItemClassification.duimp_snapshot_id == snapshot.id,
@@ -4356,6 +4365,11 @@ class ImportNfeService:
         previous_taxes = deepcopy(item.tax_payload or {})
         previous_icms = deepcopy(previous_taxes.get("icms") or {})
 
+        if source != "tax_rule" and (
+            previous_icms.get("csosn")
+            or ((draft.fiscal_payload or {}).get("issuer") or {}).get("tax_regime") == "1"
+        ):
+            raise ValueError("Para alterar o CSOSN, atualize a regra fiscal e recalcule o rascunho.")
         if payload.get("cfop"):
             item.cfop = payload["cfop"]
 
@@ -5735,6 +5749,15 @@ class ImportNfeService:
     @staticmethod
     def _authorization_metadata(items: list[dict[str, Any]]) -> dict[str, Any]:
         blockers = []
+        for item in items:
+            sn = (item.get("tax_payload") or {}).get("icms") or {}
+            if sn.get("csosn") and sn.get("tax_treatment_confirmed") is not True:
+                blockers.append({
+                    "code": "unconfirmed_csosn",
+                    "field": "tax_configuration.icms_tax_treatment_confirmed",
+                    "message": "Confirme o CSOSN e o cálculo do ICMS na regra fiscal antes de assinar.",
+                })
+                break
         diagnostic_treatments = {
             str(icms.get("cst") or "").zfill(2)
             for item in items
@@ -5916,6 +5939,14 @@ class ImportNfeService:
                     "message": "Informe o número real do item da DUIMP (nSeqAdic), de 1 a 99999. Ele não pode ser presumido pela posição na nota.",
                 })
             taxes = item.get("tax_payload") or {}
+            icms = taxes.get("icms") or {}
+            try:
+                validate_regime(
+                    (payload.get("issuer") or {}).get("tax_regime"),
+                    icms.get("cst"), icms.get("csosn"),
+                )
+            except ValueError as exc:
+                errors.append({"field": f"{prefix}.tax_payload.icms", "message": str(exc)})
             missing_taxes = [
                 tax for tax in ("icms", "ipi", "ii", "pis", "cofins")
                 if not taxes.get(tax)
@@ -6363,7 +6394,10 @@ class ImportNfeService:
         cofins = taxes.get("cofins") or {}
         return {
             "icms_origin": icms.get("origin") or "1",
-            "icms_cst": icms.get("cst") or "90",
+            **(
+                {"icms_csosn": icms["csosn"]} if icms.get("csosn")
+                else {"icms_cst": icms.get("cst") or "90"}
+            ),
             "icms_base_method": icms.get("base_method") or "3",
             "icms_rate": icms.get("rate"),
             "icms_gross_up_rate": icms.get("gross_up_rate") if icms.get("cst") == "90" else None,

@@ -5,11 +5,12 @@ from copy import deepcopy
 from decimal import Decimal, InvalidOperation
 
 from app.models.import_process import ImportPurpose
+from app.services.nfe_icms import validate_rule_icms
 
 DOCUMENT = {"operation_nature", "presence_indicator", "intermediary_indicator", "product_code_source", "foreign_id_mode"}
 TRANSPORT = {"freight_mode", "carrier_name", "carrier_tax_id", "carrier_state_registration", "carrier_address", "carrier_city", "carrier_state"}
 ITEM = {"reference", "product_code", "description", "ncm", "cfop", "unit", "import_purpose", "tax_configuration"}
-TAX = {"ii_rate", "ipi_rate", "pis_rate", "cofins_rate", "icms_cst", "icms_origin", "ipi_cst", "pis_cst", "cofins_cst", "icms_rate", "icms_base_reduction_rate", "icms_deferment_rate", "icms_st_base_method", "icms_st_mva_rate", "icms_st_base_reduction_rate", "icms_st_rate", "icms_st_retained_base", "icms_st_retained_rate", "icms_st_retained_value", "icms_tax_treatment_confirmed"}
+TAX = {"ii_rate", "ipi_rate", "pis_rate", "cofins_rate", "icms_cst", "icms_csosn", "icms_origin", "ipi_cst", "pis_cst", "cofins_cst", "icms_rate", "icms_base_reduction_rate", "icms_deferment_rate", "icms_st_base_method", "icms_st_mva_rate", "icms_st_base_reduction_rate", "icms_st_rate", "icms_st_retained_base", "icms_st_retained_rate", "icms_st_retained_value", "icms_tax_treatment_confirmed"}
 PAYMENT = {"payment_indicator", "method", "description", "value"}
 VOLUME = {"quantity", "species", "brand", "numbering", "net_weight", "gross_weight"}
 
@@ -104,6 +105,9 @@ def normalize_config(data: object) -> dict:
                 raise ValueError(f"Alíquota inválida no produto {index}: {key}.")
             value = value.strip()
             if value:
+                if key == "icms_csosn":
+                    item["tax_configuration"][key] = value
+                    continue
                 if key in {"icms_cst", "ipi_cst", "pis_cst", "cofins_cst", "icms_origin", "icms_st_base_method"}:
                     if not value.isdigit() or len(value) > (1 if key in {"icms_origin", "icms_st_base_method"} else 2):
                         raise ValueError(f"CST inválido no produto {index}.")
@@ -120,6 +124,8 @@ def normalize_config(data: object) -> dict:
                     if not rate.is_finite() or not 0 <= rate <= Decimal(str(ceiling)):
                         raise ValueError(f"Alíquota fora do intervalo no produto {index}: {key}.")
             item["tax_configuration"][key] = value
+        if item["tax_configuration"].get("icms_csosn"):
+            validate_rule_icms("1", item["tax_configuration"])
         if any(item[key] for key in ("reference", "product_code", "description", "ncm")):
             result["items"].append(item)
     return result

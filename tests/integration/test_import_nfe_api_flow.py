@@ -167,11 +167,16 @@ def test_duimp_fetch_failure_retains_diagnostic_after_rollback(
 
 @pytest.mark.parametrize("holder", ["00000000000191", "00000000000272"])
 @pytest.mark.parametrize(
-    "uf, cuf, direct_reply",
-    [("SP", "35", False), ("SP", "35", True), ("SC", "42", True), ("PR", "41", True)],
-    ids=["sp-timeout-consulta", "sp-autorizacao-sincrona", "sc-autorizacao-sincrona", "pr-autorizacao-sincrona"],
+    "uf, cuf, direct_reply, crt",
+    [
+        ("SP", "35", False, "3"), ("SP", "35", True, "3"),
+        ("SC", "42", True, "3"), ("PR", "41", True, "3"),
+        ("PR", "41", True, "1"),
+    ],
+    ids=["sp-timeout-consulta", "sp-autorizacao-sincrona", "sc-autorizacao-sincrona",
+         "pr-autorizacao-sincrona", "pr-simples"],
 )
-def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cuf, direct_reply, monkeypatch, caplog):
+def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cuf, direct_reply, crt, monkeypatch, caplog):
     client, headers, importer_id = api
     client.application.config["NFE_RESP_TEC_JSON"] = (
         '{"cnpj":"11222333000181","contato":"Teste","email":"dev@example.org","fone":"4130000000",'
@@ -185,7 +190,7 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cu
             "legal_name": "Importadora Teste Ltda",
             "cnpj": "00000000000191",
             "state_registration": "1234567890",
-            "tax_regime": "3",
+            "tax_regime": crt,
             "street": "Rua de Teste",
             "number": "100",
             "district": "Centro",
@@ -266,7 +271,8 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cu
             "tax_configuration": {
                 "icms_rate": "12",
                 "icms_origin": "1",
-                "icms_cst": "90",
+                **({"icms_csosn": "900", "icms_tax_treatment_confirmed": True}
+                   if crt == "1" else {"icms_cst": "90"}),
                 "ipi_cst": "49",
                 "pis_cst": "98",
                 "cofins_cst": "98",
@@ -315,6 +321,10 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cu
     xml = xml_body["xml_content"]
     assert "<serie>1</serie>" in xml and "<nNF>9</nNF>" in xml
     assert "<nDI>26BR00000000001</nDI>" in xml
+    if crt == "1":
+        assert "<CRT>1</CRT>" in xml
+        assert "<ICMSSN900><orig>1</orig><CSOSN>900</CSOSN>" in xml
+        assert "<ICMS90>" not in xml
     assert "<UF>EX</UF>" in xml
     assert "<Signature" not in xml
     assert ".000000-03:00" not in xml
@@ -762,6 +772,9 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cu
     assert danfe.content_type == "application/pdf"
     page_box = PdfReader(BytesIO(danfe.data)).pages[0].mediabox
     assert page_box.width > page_box.height
+    if crt == "1":
+        text = PdfReader(BytesIO(danfe.data)).pages[0].extract_text()
+        assert "CSOSN" in text and "1900" in text
     assert f"DANFE-{key}.pdf" in danfe.headers["Content-Disposition"]
     assert danfe.headers["Cache-Control"] == "no-store"
 
@@ -1039,7 +1052,8 @@ def test_context_refresh_creates_versioned_snapshot_and_reuses_official_cache(
         assert len(snapshots) == 2
 
 
-def test_api_uses_client_tax_rule_and_persisted_nfe_context(api):
+@pytest.mark.parametrize("crt", ["1", "3"], ids=["regra-simples", "regra-normal"])
+def test_api_uses_client_tax_rule_and_persisted_nfe_context(api, crt):
     client, headers, importer_id = api
 
     profile_response = client.put(
@@ -1049,7 +1063,7 @@ def test_api_uses_client_tax_rule_and_persisted_nfe_context(api):
             "legal_name": "Importadora Teste Ltda",
             "cnpj": "00000000000191",
             "state_registration": "1234567890",
-            "tax_regime": "3",
+            "tax_regime": crt,
             "street": "Rua de Teste",
             "number": "100",
             "district": "Centro",
@@ -1069,13 +1083,14 @@ def test_api_uses_client_tax_rule_and_persisted_nfe_context(api):
             "issuer_state": "PR",
             "import_purpose": "resale",
             "import_modality": "direct",
-            "tax_regime": "3",
+            "tax_regime": crt,
             "priority": 100,
             "configuration_json": {
                 "cfop": "3102",
                 "icms_rate": "12",
                 "icms_origin": "1",
-                "icms_cst": "90",
+                **({"icms_csosn": "900", "icms_tax_treatment_confirmed": True}
+                   if crt == "1" else {"icms_cst": "90"}),
                 "ipi_cst": "49",
                 "pis_cst": "98",
                 "cofins_cst": "98",
@@ -1123,14 +1138,15 @@ def test_api_uses_client_tax_rule_and_persisted_nfe_context(api):
             "issuer_state": "PR",
             "import_purpose": "use_consumption",
             "import_modality": "direct",
-            "tax_regime": "3",
+            "tax_regime": crt,
             "priority": 100,
             "effective_from": "2026-08-18",
             "configuration_json": {
                 "cfop": "3556",
                 "icms_rate": "12",
                 "icms_origin": "1",
-                "icms_cst": "90",
+                **({"icms_csosn": "900", "icms_tax_treatment_confirmed": True}
+                   if crt == "1" else {"icms_cst": "90"}),
                 "ipi_cst": "49",
                 "pis_cst": "98",
                 "cofins_cst": "98",
@@ -1436,6 +1452,13 @@ def test_api_uses_client_tax_rule_and_persisted_nfe_context(api):
     )
     assert mixed_draft_response.status_code == 201, mixed_draft_response.get_json()
     mixed_payload = mixed_draft_response.get_json()["draft"]["fiscal_payload"]
+    if crt == "1":
+        assert all(
+            item["tax_payload"]["icms"]["csosn"] == "900"
+            and "cst" not in item["tax_payload"]["icms"]
+            for item in mixed_payload["items"]
+        )
+        assert mixed_payload["authorization"]["ready"]
     assert mixed_payload["document"]["mixed_import_purposes"] is True
     assert (
         mixed_payload["document"]["operation_nature"]

@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 from xml.etree import ElementTree as ET
 
+from app.services.nfe_icms import validate_regime
 from app.services.nfe_xml_text import xml_text
 from app.services.nfe_technical_contact import fields as technical_fields
 
@@ -179,7 +180,9 @@ class NfeXmlBuilder:
         self._optional_money(prod, "vOutro", item.get("other_value"))
         self._text(prod, "indTot", "1")
         self._build_import_declaration(prod, payload.get("duimp") or {}, item.get("import_payload") or {})
-        self._build_taxes(det, item.get("tax_payload") or {})
+        self._build_taxes(
+            det, item.get("tax_payload") or {}, crt=(payload.get("issuer") or {}).get("tax_regime")
+        )
         self._optional(det, "infAdProd", item.get("additional_info"))
         if (item.get("tax_payload") or {}).get("ibs_cbs"):
             self._text(det, "vItem", (item.get("tax_payload") or {}).get("rtc_invoice_value") or self._rtc_item_value(item))
@@ -216,7 +219,7 @@ class NfeXmlBuilder:
         self._text(addition, "cFabricante", data.get("manufacturer_code") or "0000")
         self._optional(addition, "nDraw", data.get("drawback_number"))
 
-    def _build_taxes(self, parent: ET.Element, taxes: dict[str, Any]) -> None:
+    def _build_taxes(self, parent: ET.Element, taxes: dict[str, Any], *, crt=None) -> None:
         required = [name for name in ("icms", "ipi", "ii", "pis", "cofins") if not taxes.get(name)]
         if required:
             raise NfeXmlBuildError("Tributos obrigatórios ausentes no item: " + ", ".join(required))
@@ -224,7 +227,12 @@ class NfeXmlBuilder:
 
         icms_data = taxes["icms"]
         icms_cst = str(icms_data.get("cst") or "").zfill(2)
-        if icms_cst not in {
+        csosn = icms_data.get("csosn")
+        try:
+            validate_regime(crt, icms_data.get("cst"), csosn)
+        except ValueError as exc:
+            raise NfeXmlBuildError(str(exc)) from exc
+        if not csosn and icms_cst not in {
             "00", "10", "20", "30", "40", "41", "50", "51", "60", "70", "90"
         }:
             raise NfeXmlBuildError(
@@ -232,7 +240,20 @@ class NfeXmlBuilder:
                 "41, 50, 51, 60, 70 ou 90 para importação."
             )
         icms = ET.SubElement(imposto, self._tag("ICMS"))
-        if icms_cst == "00":
+        if csosn:
+            group = "ICMSSN900" if csosn == "900" else "ICMSSN102"
+            sn = ET.SubElement(icms, self._tag(group))
+            self._text(sn, "orig", icms_data.get("origin") or "1")
+            self._text(sn, "CSOSN", csosn)
+            if csosn == "900":
+                self._text(sn, "modBC", icms_data.get("base_method") or "3")
+                self._text(sn, "vBC", self._money(icms_data.get("base")))
+                reduction = icms_data.get("base_reduction_rate")
+                if reduction and Decimal(str(reduction)):
+                    self._text(sn, "pRedBC", self._rate(reduction))
+                self._text(sn, "pICMS", self._rate(icms_data.get("rate")))
+                self._text(sn, "vICMS", self._money(icms_data.get("value")))
+        elif icms_cst == "00":
             icms00 = ET.SubElement(icms, self._tag("ICMS00"))
             self._text(icms00, "orig", icms_data.get("origin") or "1")
             self._text(icms00, "CST", "00")
