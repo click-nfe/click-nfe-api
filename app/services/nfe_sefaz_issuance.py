@@ -17,7 +17,7 @@ from app.services.fiscal_certificate import A1CertificateInspector
 from app.services.nfe_technical_contact import TechnicalContactError, fields as technical_fields
 from app.services.nfe_sefaz import (
     SefazClient, SefazConfigurationError, SefazReply, SefazTransportError,
-    allowed_production_states, authorized_xml, check_signed_payments, require_supported_state,
+    allowed_production_states, authorized_xml, check_signed_icms, check_signed_payments, require_supported_state,
     signed_identity, status_client, check_technical_contact,
 )
 
@@ -177,6 +177,7 @@ class SefazIssuanceService:
         self.drafts.xml_signer.verify(xml.xml_content, expected_cnpj=cert.issuer_cnpj)
         if not self.drafts.xsd_validator.validate(xml.xml_content, allow_unsigned=False).is_valid:
             raise SefazConfigurationError("O XML assinado não passou na validação XSD atual.")
+        check_signed_icms(xml.xml_content)
         check_signed_payments(xml.xml_content)
         material = self._material(issuance)
         A1CertificateInspector().load(material, expected_cnpj=cert.issuer_cnpj)

@@ -4,6 +4,7 @@ from copy import deepcopy
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 from typing import Any
 
+from .nfe_icms import SN_NO_OWN, validate_rule_icms
 from .portal_item_fiscal import PortalRtcError, portal_rtc_group, without_embedded_additions
 
 
@@ -41,8 +42,14 @@ class ImportTaxCalculator:
         if not items:
             raise ImportTaxCalculationError("Não existem itens para calcular.")
 
-        icms_cst = str(configuration.get("icms_cst") or "90").zfill(2)
-        if icms_cst not in self.SUPPORTED_ICMS_CSTS:
+        csosn = configuration.get("icms_csosn")
+        if "icms_csosn" in configuration:
+            try:
+                validate_rule_icms("1", configuration)
+            except ValueError as exc:
+                raise ImportTaxCalculationError(str(exc)) from exc
+        icms_cst = None if csosn else str(configuration.get("icms_cst") or "90").zfill(2)
+        if not csosn and icms_cst not in self.SUPPORTED_ICMS_CSTS:
             raise ImportTaxCalculationError(
                 "ICMS CST não suportado. Informe 00, 10, 20, 30, 40, 41, 50, "
                 "51, 60, 70 ou 90."
@@ -87,8 +94,9 @@ class ImportTaxCalculator:
         has_st_rate = raw_st_rate not in (None, "")
         st_rate = self._decimal(raw_st_rate)
 
-        if icms_cst in self.NON_TAXED_ICMS_CSTS | {"30", "60"}:
-            if has_icms_rate:
+        no_own_icms = csosn in SN_NO_OWN or icms_cst in self.NON_TAXED_ICMS_CSTS | {"30", "60"}
+        if no_own_icms:
+            if has_icms_rate and not csosn:
                 raise ImportTaxCalculationError(
                     f"ICMS CST {icms_cst} não aceita alíquota nominal."
                 )
@@ -366,7 +374,7 @@ class ImportTaxCalculator:
                 - discount
             )
             icms_full_base = None
-            if icms_cst in self.NON_TAXED_ICMS_CSTS | {"30", "60"}:
+            if no_own_icms:
                 icms_base = Decimal("0.00")
                 icms_operation_value = None
                 icms_deferred_value = None
@@ -414,7 +422,7 @@ class ImportTaxCalculator:
                     if not has_icms_rate and has_base_reduction
                     else calculated_icms_value
                 )
-            elif icms_cst in self.REDUCED_BASE_ICMS_CSTS:
+            elif icms_cst in self.REDUCED_BASE_ICMS_CSTS or (csosn == "900" and base_reduction_rate):
                 effective_rate = icms_rate * (
                     Decimal("1") - base_reduction_rate / Decimal("100")
                 )
@@ -466,12 +474,12 @@ class ImportTaxCalculator:
 
             taxes["icms"] = {
                 "origin": str(configuration.get("icms_origin") or "1"),
-                "cst": icms_cst,
+                **({"csosn": csosn} if csosn else {"cst": icms_cst}),
                 "base_method": str(configuration.get("icms_base_method") or "3"),
                 "base": self._format_money(icms_base),
                 "base_reduction_rate": (
                     self._format_rate(base_reduction_rate)
-                    if icms_cst in self.REDUCED_BASE_ICMS_CSTS | {"51"}
+                    if (icms_cst in self.REDUCED_BASE_ICMS_CSTS | {"51"} or csosn == "900")
                     and has_base_reduction
                     else None
                 ),
@@ -509,12 +517,12 @@ class ImportTaxCalculator:
                 ),
                 "tax_treatment_confirmed": (
                     tax_treatment_confirmed
-                    if icms_cst
-                    in self.NON_TAXED_ICMS_CSTS | self.REVIEWABLE_ICMS_CSTS
+                    if csosn or icms_cst in self.NON_TAXED_ICMS_CSTS | self.REVIEWABLE_ICMS_CSTS
                     else None
                 ),
                 "diagnostic_only": (
-                    (icms_cst == "51" and not has_icms_rate)
+                    (bool(csosn) and not tax_treatment_confirmed)
+                    or (icms_cst == "51" and not has_icms_rate)
                     or (
                         icms_cst in self.NON_TAXED_ICMS_CSTS
                         and not tax_treatment_confirmed
