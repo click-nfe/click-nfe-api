@@ -16,11 +16,18 @@ No pagamento, `99` exige descrição (2–60 caracteres); os demais meios não p
 enviar `xPag` (NT 2020.006, YA02a-10/20). Com `90`, o valor deve ser zero.
 Essas verificações bloqueiam novos envios, sem impedir consultas de tentativas anteriores.
 
-### HTTPS da SEFAZ-SP
+### HTTPS da SEFAZ-SP e da SEFAZ-PR
 
-Para a UF 35, somente em `nfe.fazenda.sp.gov.br` e `homologacao.nfe.fazenda.sp.gov.br`
-na porta 443, o cliente SOAP soma ao conjunto padrão do Requests as duas ACs
-públicas de `app/resources/sefaz/sp-icp-brasil.pem`. O A1 identifica o cliente e
+O cliente SOAP acrescenta as duas ACs públicas de `app/resources/sefaz/sp-icp-brasil.pem`
+ao conjunto padrão do Requests apenas em HTTPS na porta 443 nestas combinações:
+
+| cUF | Produção | Homologação |
+| --- | --- | --- |
+| 35 (SP) | `nfe.fazenda.sp.gov.br` | `homologacao.nfe.fazenda.sp.gov.br` |
+| 41 (PR) | `nfe.sefa.pr.gov.br` | `homologacao.nfe.sefa.pr.gov.br` |
+
+Os dois ambientes do Paraná apresentaram a mesma raiz e a mesma AC intermediária
+de SP em 16/12/2026. O A1 identifica o cliente e
 fica separado. Não há instalação global, download em execução ou nova tentativa de envio.
 Se houver política explícita de confiança (`REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` ou
 caminho em `Session.verify`), ela prevalece e deve incluir as ACs necessárias.
@@ -32,9 +39,11 @@ antes de atualizar os dois certificados públicos em PEM e seus SHA-256 (DER) no
 - [Raiz ICP-Brasil v10](https://acraiz.icpbrasil.gov.br/credenciadas/RAIZ/ICP-Brasilv10.crt)
 - [AC SOLUTI SSL EV G4](https://acraiz.icpbrasil.gov.br/credenciadas/SOLUTI/v10/p/AC-SOLUTI-SSL-EV-G4.crt)
 
-Após publicar a imagem, consultar **somente o status**, primeiro em homologação
-e depois em produção. `tls_server` com `verify_code:20` e `upstream_http=None`
-indica que faltou localizar o emissor de um certificado antes de obter resposta HTTP.
+Após publicar a imagem, consultar **somente o status com o A1**, primeiro em homologação
+e depois em produção. Uma sondagem sem A1 pode receber um alerta TLS do servidor
+que exige autenticação mútua. O retorno 107 indica serviço em operação, sem autorizar NF-e.
+Em `tls_server` sem resposta HTTP, `verify_code:19` indica uma cadeia que termina em
+certificado autoassinado sem âncora confiável; `verify_code:20` indica emissor não localizado.
 Se persistir, conferir a revisão ativa, o domínio, a configuração de ACs e a cadeia
 de cada servidor a partir da rede da API. Não desabilitar a validação HTTPS.
 
