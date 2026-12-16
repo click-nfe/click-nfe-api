@@ -25,8 +25,12 @@ from .fiscal_certificate import CertificateMaterial, FiscalCertificateError
 
 NS = "http://www.portalfiscal.inf.br/nfe"
 SOAP = "http://www.w3.org/2003/05/soap-envelope"
-_SP_HOSTS = {"nfe.fazenda.sp.gov.br", "homologacao.nfe.fazenda.sp.gov.br"}
-_SP_CA = Path(__file__).resolve().parents[1] / "resources" / "sefaz" / "sp-icp-brasil.pem"
+_ICP_BRASIL_HOSTS = {
+    "35": {"nfe.fazenda.sp.gov.br", "homologacao.nfe.fazenda.sp.gov.br"},
+    "41": {"nfe.sefa.pr.gov.br", "homologacao.nfe.sefa.pr.gov.br"},
+}
+# SP and PR use the same ICP-Brasil v10 / AC SOLUTI SSL EV G4 chain.
+_ICP_BRASIL_CA = Path(__file__).resolve().parents[1] / "resources" / "sefaz" / "sp-icp-brasil.pem"
 
 
 class SefazConfigurationError(ValueError):
@@ -47,7 +51,7 @@ class SefazTransportError(Exception):
             return f"O serviço de status da SEFAZ respondeu com HTTP {self.http_status}."
         return {
             "tls_server": "A Click não conseguiu validar o certificado HTTPS do serviço da SEFAZ.",
-            "tls_ca": "A Click não conseguiu preparar a cadeia de confiança HTTPS da SEFAZ-SP.",
+            "tls_ca": "A Click não conseguiu preparar a cadeia de confiança HTTPS da SEFAZ.",
             "tls": "Falha na conexão segura com a SEFAZ. Verifique a negociação TLS e a cadeia do A1.",
             "timeout": "O tempo de espera pela consulta de status da SEFAZ foi excedido.",
             "dns": "A Click não conseguiu resolver o endereço do serviço da SEFAZ.",
@@ -275,9 +279,10 @@ class SefazClient:
         return url
 
     def _server_tls_options(self, state, endpoint, directory):
-        """Extend the default server trust store only for the official SP services."""
+        """Extend server trust only for an official UF/host pair on HTTPS port 443."""
         url = urlsplit(endpoint)
-        if state != "35" or url.hostname not in _SP_HOSTS or url.port not in (None, 443):
+        if (url.scheme != "https" or url.hostname not in _ICP_BRASIL_HOSTS.get(state, ())
+                or url.port not in (None, 443)):
             return {}
         # Explicit trust stores are managed by the operator, including CA directories.
         if getattr(self.session, "trust_env", True) and (
@@ -288,9 +293,9 @@ class SefazClient:
             return {}
         bundle = Path(directory) / "server-ca.pem"
         try:
-            bundle.write_bytes(Path(requests.certs.where()).read_bytes() + b"\n" + _SP_CA.read_bytes())
+            bundle.write_bytes(Path(requests.certs.where()).read_bytes() + b"\n" + _ICP_BRASIL_CA.read_bytes())
         except OSError as exc:
-            raise SefazTransportError("Cadeia HTTPS da SEFAZ-SP indisponível.", reason="tls_ca") from exc
+            raise SefazTransportError("Cadeia HTTPS da SEFAZ indisponível.", reason="tls_ca") from exc
         return {"verify": str(bundle)}
 
     def authorize(self, signed_xml: str, material: CertificateMaterial) -> SefazReply:

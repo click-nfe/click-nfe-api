@@ -18,15 +18,16 @@ from lxml import etree
 KEY = "35" + "1" * 42
 
 
-@pytest.mark.parametrize("client_type,host", [
-    (SefazClient, "nfe.fazenda.sp.gov.br"),
-    (nfe_sefaz.HomologationClient, "homologacao.nfe.fazenda.sp.gov.br"),
+@pytest.mark.parametrize("client_type,state,endpoint", [
+    (SefazClient, "35", "https://nfe.fazenda.sp.gov.br/ws/nfestatusservico4.asmx"),
+    (nfe_sefaz.HomologationClient, "35", "https://homologacao.nfe.fazenda.sp.gov.br/ws/nfestatusservico4.asmx"),
+    (SefazClient, "41", "https://nfe.sefa.pr.gov.br/nfe/NFeStatusServico4"),
+    (nfe_sefaz.HomologationClient, "41", "https://homologacao.nfe.sefa.pr.gov.br/nfe/NFeStatusServico4"),
 ])
-def test_sp_status_adds_only_verified_public_cas_and_keeps_mtls(client_type, host, monkeypatch):
+def test_status_adds_only_verified_public_cas_and_keeps_mtls(client_type, state, endpoint, monkeypatch):
     monkeypatch.delenv("REQUESTS_CA_BUNDLE", raising=False)
     monkeypatch.delenv("CURL_CA_BUNDLE", raising=False)
-    endpoint = f"https://{host}/ws/nfestatusservico4.asmx"
-    client = client_type({"35": {"status": endpoint}})
+    client = client_type({state: {"status": endpoint}})
     paths = []
 
     def send(request, **options):
@@ -50,33 +51,41 @@ def test_sp_status_adds_only_verified_public_cas_and_keeps_mtls(client_type, hos
             '<cStat>107</cStat></retConsStatServ>').encode())
 
     monkeypatch.setattr(client.session, "send", send)
-    assert client.service_status("35", certificate_material("00000000000191")).code == "107"
+    assert client.service_status(state, certificate_material("00000000000191")).code == "107"
     assert paths and not any(path.exists() for path in paths)
     assert client.session.verify is True
 
 
-@pytest.mark.parametrize("state,host", [
-    ("42", "nfe.fazenda.sp.gov.br"),
-    ("35", "nfe.fazenda.sp.gov.br.example.invalid"),
-    ("35", "nfe.fazenda.sp.gov.br:8443"),
+@pytest.mark.parametrize("state,endpoint", [
+    ("42", "https://nfe.fazenda.sp.gov.br"),
+    ("35", "https://nfe.fazenda.sp.gov.br.example.invalid"),
+    ("35", "https://nfe.fazenda.sp.gov.br:8443"),
+    ("41", "https://nfe.fazenda.sp.gov.br"),
+    ("35", "https://nfe.sefa.pr.gov.br"),
+    ("41", "https://homologacao.nfe.sefa.pr.gov.br.example.invalid"),
+    ("41", "https://nfe.sefa.pr.gov.br:8443"),
+    ("41", "http://nfe.sefa.pr.gov.br"),
 ])
-def test_sp_cas_are_not_applied_to_other_destinations(state, host, tmp_path):
+def test_icp_cas_are_not_applied_to_other_destinations(state, endpoint, tmp_path):
     session = requests.Session()
     session.trust_env = False
     client = SefazClient({}, session=session)
-    assert client._server_tls_options(state, f"https://{host}/ws", tmp_path) == {}
+    assert client._server_tls_options(state, endpoint, tmp_path) == {}
 
 
-def test_sp_preserves_explicit_trust_store_and_fails_closed_if_bundle_is_missing(monkeypatch, tmp_path):
-    endpoint = "https://nfe.fazenda.sp.gov.br/ws/nfestatusservico4.asmx"
-    client = SefazClient({"35": {"status": endpoint}})
+@pytest.mark.parametrize("state,endpoint", [
+    ("35", "https://nfe.fazenda.sp.gov.br/ws/nfestatusservico4.asmx"),
+    ("41", "https://nfe.sefa.pr.gov.br/nfe/NFeStatusServico4"),
+])
+def test_preserves_explicit_trust_store_and_fails_closed_if_bundle_is_missing(state, endpoint, monkeypatch, tmp_path):
+    client = SefazClient({state: {"status": endpoint}})
     monkeypatch.setenv("REQUESTS_CA_BUNDLE", "operator.pem")
-    assert client._server_tls_options("35", endpoint, tmp_path) == {}
+    assert client._server_tls_options(state, endpoint, tmp_path) == {}
     client.session.trust_env = False
-    monkeypatch.setattr(nfe_sefaz, "_SP_CA", tmp_path / "missing.pem")
+    monkeypatch.setattr(nfe_sefaz, "_ICP_BRASIL_CA", tmp_path / "missing.pem")
     monkeypatch.setattr(client.session, "post", lambda *a, **kw: pytest.fail("unexpected POST"))
     with pytest.raises(SefazTransportError) as failure:
-        client.service_status("35", certificate_material("00000000000191"))
+        client.service_status(state, certificate_material("00000000000191"))
     assert failure.value.reason == "tls_ca"
 
 
