@@ -168,11 +168,15 @@ def test_duimp_fetch_failure_retains_diagnostic_after_rollback(
 @pytest.mark.parametrize("holder", ["00000000000191", "00000000000272"])
 @pytest.mark.parametrize(
     "uf, cuf, direct_reply",
-    [("SP", "35", False), ("SP", "35", True), ("SC", "42", True)],
-    ids=["sp-timeout-consulta", "sp-autorizacao-sincrona", "sc-autorizacao-sincrona"],
+    [("SP", "35", False), ("SP", "35", True), ("SC", "42", True), ("PR", "41", True)],
+    ids=["sp-timeout-consulta", "sp-autorizacao-sincrona", "sc-autorizacao-sincrona", "pr-autorizacao-sincrona"],
 )
 def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cuf, direct_reply, monkeypatch, caplog):
     client, headers, importer_id = api
+    client.application.config["NFE_RESP_TEC_JSON"] = (
+        '{"cnpj":"11222333000181","contato":"Teste","email":"dev@example.org","fone":"4130000000",'
+        '"id_csrt":"01","csrt":"G8063VRTNDMO886SFNK5LDUDEI24XJ22YIPO"}'
+    )
 
     profile = client.put(
         f"/clients/{importer_id}/fiscal-profile",
@@ -185,8 +189,8 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cu
             "street": "Rua de Teste",
             "number": "100",
             "district": "Centro",
-            "city_code": "4208203" if uf == "SC" else "3550308",
-            "city_name": "Itajaí" if uf == "SC" else "São Paulo",
+            "city_code": {"PR": "4106902", "SC": "4208203", "SP": "3550308"}[uf],
+            "city_name": {"PR": "Curitiba", "SC": "Itajaí", "SP": "São Paulo"}[uf],
             "state": uf,
             "zip_code": "80000000",
             "country_code": "1058",
@@ -709,7 +713,7 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cu
     assert not client.get(f"/nfe-drafts/{draft_id}/sefaz", headers=headers).get_json()["enabled"]
     assert client.post(f"/nfe-drafts/{draft_id}/sefaz/transmit", headers=headers).status_code == 400
     assert fake.posts == 0
-    client.application.config["NFE_SEFAZ_PRODUCTION_UFS"] = "SC,SP"
+    client.application.config["NFE_SEFAZ_PRODUCTION_UFS"] = "SC,SP,PR"
     assert client.post(f"/nfe-drafts/{draft_id}/sefaz/transmit", headers=headers).status_code == 400
     assert fake.posts == 0
     client.application.config["NFE_SEFAZ_PILOT_IMPORTER_IDS"] = str(importer_id)
@@ -718,6 +722,16 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cu
     assert client.post(f"/nfe-drafts/{draft_id}/sefaz/transmit", headers=headers).status_code == 400
     assert fake.posts == 0
     client.application.config["NFE_SEFAZ_PILOT_DRAFT_ID"] = draft_id
+    if uf == "PR":
+        config = client.application.config
+        original_contact = config["NFE_RESP_TEC_JSON"]
+        config["NFE_RESP_TEC_JSON"] = original_contact.replace("G8063", "A8063")
+        stopped = client.post(f"/nfe-drafts/{draft_id}/sefaz/transmit", headers=headers)
+        assert stopped.status_code == 400 and "CSRT" in stopped.get_data(as_text=True)
+        assert fake.posts == 0
+        unchanged = client.get(f"/nfe-drafts/{draft_id}/sefaz", headers=headers).get_json()
+        assert unchanged["status"] == "signed" and unchanged["attempts"] == after["attempts"]
+        config["NFE_RESP_TEC_JSON"] = original_contact
     outcome = client.post(f"/nfe-drafts/{draft_id}/sefaz/transmit", headers=headers)
     if direct_reply:
         assert outcome.status_code == 200 and outcome.get_json()["status"] == "authorized"

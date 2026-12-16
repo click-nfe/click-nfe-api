@@ -207,14 +207,16 @@ def test_cancelled_query_does_not_authorize_from_original_protocol():
         parse_reply(payload.encode(), KEY, kind="protocol")
 
 
-def test_pr_cannot_be_authorized_or_enabled_by_settings():
+def test_pr_requires_technical_contact_even_when_allowed():
     from app.services.nfe_sefaz import allowed_production_states, HomologationClient
-    assert allowed_production_states(" SP,sc, PR ") == {"35", "42"}
+    assert allowed_production_states(" SP,sc, PR ") == {"35", "42", "41"}
     assert allowed_production_states("") == set()
+    with pytest.raises(ValueError):
+        allowed_production_states("SP,*")
     for cls, env in [(SefazClient, "1"), (HomologationClient, "2")]:
         xml = (f'<NFe xmlns="{NS}"><infNFe Id="NFe41{"1"*42}"><ide><cUF>41</cUF><tpAmb>{env}</tpAmb>'
                '</ide><emit><enderEmit><UF>PR</UF></enderEmit></emit></infNFe></NFe>')
-        with pytest.raises(ValueError, match="Paraná"):
+        with pytest.raises(ValueError, match="responsável técnico"):
             cls({"41": {"authorization": "https://example.invalid/"}}).authorize(xml, None)
 
 

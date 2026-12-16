@@ -23,13 +23,12 @@ def test_sefaz_migration_loads_all_production_authorizers(tmp_path):
         assert db.session.get(SefazEndpoint, "21").authorizer == "SVAN"
 
 
-def test_new_catalog_resolves_26_states_and_retains_production_rows(tmp_path):
+def test_new_catalog_resolves_27_states_and_retains_production_rows(tmp_path):
     from urllib.parse import urlsplit
     from flask_migrate import downgrade, stamp
     from sqlalchemy import inspect
-    from app.services.nfe_sefaz import HomologationClient, SefazClient, SefazConfigurationError
+    from app.services.nfe_sefaz import HomologationClient, SefazClient
     from app.models.sefaz_endpoint import SefazAuthorizerServices
-    import pytest
 
     class Config:
         TESTING = True
@@ -50,10 +49,10 @@ def test_new_catalog_resolves_26_states_and_retains_production_rows(tmp_path):
         upgrade()
         opts = {"NFE_SEFAZ_PRODUCTION_ENDPOINTS_JSON": '{"35":{"authorization":"https://prod.example.invalid/override"}}'}
         prod, hom = SefazClient.from_config(opts), HomologationClient.from_config(opts)
-        assert len(prod.endpoints) == 27 and set(hom.endpoints) == set(prod.endpoints) - {"41"}
+        assert len(prod.endpoints) == 27 and set(hom.endpoints) == set(prod.endpoints)
         assert prod.endpoint("35", "receipt") == "https://sp.example.invalid/local"
         assert prod.endpoint("35", "authorization") == "https://prod.example.invalid/override"
-        assert db.session.query(SefazAuthorizerServices).count() == 11
+        assert db.session.query(SefazAuthorizerServices).count() == 12
         assert hom.endpoint("35", "authorization") == "https://homologacao.nfe.fazenda.sp.gov.br/ws/nfeautorizacao4.asmx"
         assert hom.endpoint("42", "authorization") == "https://nfe-homologacao.svrs.rs.gov.br/ws/NfeAutorizacao/NFeAutorizacao4.asmx"
         assert hom.endpoint("23", "receipt") == hom.endpoint("42", "receipt")
@@ -62,12 +61,17 @@ def test_new_catalog_resolves_26_states_and_retains_production_rows(tmp_path):
             for op in ("authorization", "receipt", "protocol", "status"):
                 assert urlsplit(hom.endpoint(state, op)).scheme == "https"
                 assert urlsplit(hom.endpoint(state, op)).hostname != urlsplit(prod.endpoint(state, "protocol")).hostname
-        with pytest.raises(SefazConfigurationError):
-            hom.endpoint("41", "authorization")
+        assert hom.endpoint("41", "authorization") == "https://homologacao.nfe.sefa.pr.gov.br/nfe/NFeAutorizacao4"
+        from app.services.nfe_sefaz import status_client
+        for env, prefix in [("homologacao", "homologacao."), ("producao", "")]:
+            assert status_client(opts, "41", env).endpoint("41", "status") == (
+                f"https://{prefix}nfe.sefa.pr.gov.br/nfe/NFeStatusServico4"
+            )
         result = app.test_cli_runner().invoke(args=["sefaz", "catalogo"])
         assert result.exit_code == 0, result.exception
         assert "SC (42) · SVRS" in result.output and "SP (35) · SP" in result.output
-        assert "PR (41): novos envios bloqueados" in result.output
+        assert "PR (41) · PR · produção: bloqueada" in result.output
+        assert "responsável técnico" in result.output
         downgrade(revision="5a7e91b2c4d6")
         inspector = inspect(db.engine)
         assert not inspector.has_table("sefaz_authorizer_services")

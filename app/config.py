@@ -116,6 +116,7 @@ class Config:
         "NFE_XSD_PATH",
         str(DEFAULT_NFE_XSD_PATH),
     )
+    NFE_RESP_TEC_JSON = os.getenv("NFE_RESP_TEC_JSON", "")
     NFE_SEFAZ_TRANSMISSION_ENABLED = os.getenv("NFE_SEFAZ_TRANSMISSION_ENABLED", "false").lower() == "true"
     NFE_SEFAZ_PILOT_IMPORTER_IDS = os.getenv("NFE_SEFAZ_PILOT_IMPORTER_IDS", "")
     NFE_SEFAZ_PILOT_DRAFT_ID = os.getenv("NFE_SEFAZ_PILOT_DRAFT_ID", "")

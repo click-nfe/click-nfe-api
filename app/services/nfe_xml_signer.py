@@ -12,6 +12,7 @@ from cryptography.hazmat.primitives.asymmetric import padding
 from lxml import etree
 
 from app.cnpj import normalize_cnpj
+from app.services.nfe_technical_contact import TechnicalContactError, production_service, validate_group
 from app.services.fiscal_certificate import (
     A1CertificateInspector,
     CertificateMaterial,
@@ -67,6 +68,12 @@ class NfeXmlSigner:
         root = self._parse(xml_content)
         inf_nfe = self._inf_nfe(root)
         identifier = self._validate_issuer(inf_nfe, expected_cnpj)
+        if production_service():
+            key = identifier.removeprefix("NFe")
+            try:
+                validate_group(inf_nfe, key[:2], key)
+            except TechnicalContactError as exc:
+                raise NfeXmlSignatureError(str(exc)) from exc
         if root.find(f"{{{self.DS_NS}}}Signature") is not None:
             raise NfeXmlSignatureError(
                 "A versão XML informada já contém uma assinatura."

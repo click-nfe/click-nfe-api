@@ -4,6 +4,7 @@ from unicodedata import normalize
 
 
 TEXT_FIELDS = {
+    "xContato": "Contato do responsável técnico",
     "xFant": "Nome fantasia do emitente",
     "xNome": "Nome / razão social",
     "natOp": "Natureza da operação",

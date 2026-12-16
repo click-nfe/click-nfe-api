@@ -13,10 +13,11 @@ from lxml import etree
 from app.services.fiscal_certificate import certificate_vault_from_config
 from app.services.fiscal_certificate_registry import FiscalCertificateRegistry
 from app.services.nfe_access_key_service import NfeAccessKeyService
+from app.services.nfe_technical_contact import fields as technical_fields, TechnicalContactError
 from app.models.sefaz_endpoint import SefazEndpoint
 from app.services.nfe_sefaz import (NS, HomologationClient, SefazClient, SefazTransportError,
                                     require_supported_state, signed_identity, allowed_production_states,
-                                    status_client, check_signed_payments)
+                                    status_client, check_signed_payments, check_technical_contact)
 from app.services.nfe_xml_signer import NfeXmlSigner
 from app.services.nfe_xsd_validator import NfeXsdValidator
 
@@ -58,6 +59,16 @@ def test_copy(source, series, number):
         ide.find(N + "dhSaiEnt").text = now.isoformat()
     inf.set("Id", "NFe" + base + dv)
     inf.find(f"{N}dest/{N}xNome").text = HOM_NAME
+    # A cópia tem chave própria: o hash da origem não é reutilizável.
+    contact = technical_fields(uf, base + dv)
+    if contact:
+        group = inf.find(N + "infRespTec")
+        if group is None:
+            group = etree.SubElement(inf, N + "infRespTec")
+        else:
+            group.clear()
+        for name, value in contact.items():
+            etree.SubElement(group, N + name).text = value
     return etree.tostring(root, encoding="unicode")
 
 
@@ -161,6 +172,7 @@ def _call(org, client, path, *, send):
         service.endpoint(uf, "authorization" if send else "protocol")
         if send:
             check_signed_payments(signed)
+            check_technical_contact(signed, uf, key)
             _exclusive(path.with_name(f"{key}.envio"), "Homologação: envio iniciado; consulte pela chave.\n")
             result = service.authorize(signed, material)
         else:
@@ -204,10 +216,12 @@ def catalogo(uf):
     issues = [f"{state}: cadastro ausente." for state in sorted(expected - {row.uf for row in rows})]
     for row in rows:
         state = row.cuf
-        if state == "41":
-            click.echo("PR (41): novos envios bloqueados até a liberação estadual.")
-            continue
         released = config.get("NFE_SEFAZ_TRANSMISSION_ENABLED") and state in allowed
+        try:
+            technical_fields(state, None)
+        except TechnicalContactError as exc:
+            click.echo(f"{row.uf}: {exc}")
+            released = False
         click.echo(f"{row.uf} ({state}) · {row.authorizer} · produção: "
                    f"{'habilitada por UF' if released and row.active else 'bloqueada'}")
         if not row.active:
