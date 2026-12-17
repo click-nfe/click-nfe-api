@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime
@@ -4190,47 +4191,6 @@ class ImportNfeService:
                 "volume", {}
             )["net_weight_source"] = "operator_override"
 
-        if "additional_info" in payload:
-            additional_update = deepcopy(payload["additional_info"] or {})
-            legal_text = str(
-                additional_update.pop("legal_text", "") or ""
-            ).strip()
-            if additional_update.get("automatic_summary") is True:
-                current_additional_info = (
-                    fiscal_payload.get("additional_info") or {}
-                )
-                summary_options = {
-                    "fiscal": current_additional_info.get("fiscal"),
-                    **additional_update,
-                    "legal_text": legal_text,
-                }
-                additional_info = self._build_import_additional_info(
-                    duimp=fiscal_payload.get("duimp") or {},
-                    totals=fiscal_payload.get("totals") or {},
-                    additional_costs=(
-                        fiscal_payload.get("additional_costs") or {}
-                    ),
-                    options=summary_options,
-                )
-            else:
-                additional_info = self._merge_defaults(
-                    fiscal_payload.get("additional_info"),
-                    additional_update,
-                )
-            if (
-                legal_text
-                and additional_update.get("automatic_summary") is not True
-            ):
-                complementary = str(
-                    additional_info.get("complementary") or ""
-                ).strip()
-                if legal_text not in complementary:
-                    additional_info["complementary"] = " ".join(
-                        part for part in (complementary, legal_text) if part
-                    )
-                additional_info["legal_text_present"] = True
-            fiscal_payload["additional_info"] = additional_info
-
         item_defaults = payload.get("item_defaults") or {}
         for row in rows:
             for field in ("commercial_unit", "taxable_unit"):
@@ -4267,7 +4227,9 @@ class ImportNfeService:
                 )
 
         draft.fiscal_payload = fiscal_payload
-        self._refresh_draft_payload_from_items(draft)
+        self._refresh_draft_payload_from_items(
+            draft, additional_update=payload.get("additional_info") or {},
+        )
         validation = self.validate_nfe_payload(draft.fiscal_payload)
         draft.validation_errors = validation.errors or None
         draft.validation_warnings = validation.warnings or None
@@ -4328,7 +4290,7 @@ class ImportNfeService:
                     # despesas; não aceite esses valores de volta no PATCH.
                     current = deepcopy(item.import_payload or {})
                     incoming = deepcopy(payload[field] or {})
-                    for managed in ("cost_allocation", "afrmm_value"):
+                    for managed in ("cost_allocation", "afrmm_value", "international_costs_in_product"):
                         incoming.pop(managed, None)
                     item.import_payload = {**current, **incoming}
                 else:
@@ -4339,7 +4301,7 @@ class ImportNfeService:
                         item.import_payload = import_data
 
         item.updated_at = datetime.utcnow()
-        self._refresh_draft_payload_from_items(draft)
+        self._refresh_draft_payload_from_items(draft, additional_update={})
         validation = self.validate_nfe_payload(draft.fiscal_payload)
         draft.validation_errors = validation.errors or None
         draft.validation_warnings = validation.warnings or None
@@ -5181,22 +5143,10 @@ class ImportNfeService:
             transport,
             items,
         )
-        summary_totals = dict(totals)
-        if document_options.get("include_international_costs_in_product", False):
-            for field in ("freight_value", "insurance_value"):
-                summary_totals[field] = self._money_text(sum(
-                    (
-                        self._decimal(
-                            ((item.get("import_payload") or {}).get(
-                                "international_costs_in_product"
-                            ) or {}).get(field, item.get(field))
-                        )
-                        for item in items),
-                    Decimal("0"),
-                ))
         resolved_additional_info = self._build_import_additional_info(
-            duimp=duimp,
-            totals=summary_totals,
+            duimp=duimp_data,
+            items=items,
+            totals=totals,
             additional_costs=resolved_additional_costs,
             options=additional_info,
         )
@@ -5324,54 +5274,96 @@ class ImportNfeService:
         self,
         *,
         duimp: dict[str, Any],
+        items: list[dict[str, Any]],
         totals: dict[str, Any],
         additional_costs: dict[str, Any],
         options: dict[str, Any] | None,
+        previous: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        options = deepcopy(options or {})
-        parts = []
-        if options.get("automatic_summary", True):
+        options = options or {}
+        current = previous or {}
+        automatic = options.get(
+            "automatic_summary", current.get("automatic_summary", previous is None)
+        )
+        legal = str(options.get("legal_text", current.get("legal_text")) or "").strip()
+        prior_note = current.get("manual_complementary", current.get("complementary"))
+        manual = str(options.get("complementary", prior_note) or "").strip()
+        summary = ""
+        if automatic:
             registration_date = self._date_value(duimp.get("registration_date"))
             formatted_date = (
                 registration_date.strftime("%d.%m.%Y")
                 if registration_date
                 else "não informada"
             )
-            parts.append(
+            header = (
                 "Conforme DUIMP: "
                 f"{duimp.get('api_number') or duimp.get('number')}. "
-                f"Registrada em: {formatted_date}."
+                f"Registrada em: {formatted_date}. "
             )
+
+            # No CIF, vFrete e vSeg são zero. Somar os valores originais apenas
+            # dos itens desta nota, sem alterar os totais fiscais do XML.
+            freight, insurance = self._summary_international_costs(items, totals)
             values = (
                 ("II", totals.get("ii_value")),
                 ("TAXA SISCOMEX", additional_costs.get("siscomex_fee")),
-                ("FRETE INTERNACIONAL", totals.get("freight_value")),
+                ("FRETE INTERNACIONAL", freight),
                 ("THC", additional_costs.get("thc")),
                 ("AFRMM", additional_costs.get("afrmm")),
                 ("TUM", additional_costs.get("tum")),
-                ("SEGURO INTERNACIONAL", totals.get("insurance_value")),
+                ("SEGURO INTERNACIONAL", insurance),
                 ("COFINS", totals.get("cofins_value")),
                 ("PIS", totals.get("pis_value")),
             )
-            parts.append(
-                "; ".join(
-                    f"{label}: R$ {self._format_brl(value)}"
-                    for label, value in values
+            summary = header + "; ".join(
+                f"{label}: R$ {self._format_brl(value)}" for label, value in values
+            ) + "."
+
+            # O editor antigo devolve o infCpl completo. Reconhecer apenas
+            # blocos completos do modelo desta DUIMP no início do texto.
+            if manual == current.get("complementary"):
+                manual = prior_note or ""
+            if manual.startswith(header):
+                fields = "; ".join(
+                    re.escape(label) + r": R\$ -?\d{1,3}(?:\.\d{3})*,\d{2}"
+                    for label, _ in values
                 )
-                + "."
-            )
-        for key in ("complementary", "legal_text"):
-            text = str(options.get(key) or "").strip()
-            if text:
-                parts.append(text)
+                prefix = re.compile(re.escape(header) + fields + r"\.(?:\s+|$)")
+                while match := prefix.match(manual):
+                    manual = manual[match.end():]
+                if manual.startswith(header):
+                    # Resumo personalizado pelo operador, por exemplo com desembaraço.
+                    summary = ""
+
+        if legal and (manual == legal or manual.endswith(" " + legal)):
+            manual = manual[:-len(legal)].rstrip()
+        complementary = " ".join(part for part in (summary, manual, legal) if part)
         return {
-            "fiscal": options.get("fiscal"),
-            "complementary": " ".join(parts) or None,
-            "automatic_summary": options.get("automatic_summary", True),
-            "legal_text_present": bool(
-                str(options.get("legal_text") or "").strip()
-            ),
+            "fiscal": options.get("fiscal", current.get("fiscal")),
+            "automatic_summary": automatic,
+            "generated_summary": summary or None,
+            "manual_complementary": manual or None,
+            "legal_text": legal or None,
+            "legal_text_present": bool(legal),
+            "complementary": complementary or None,
         }
+
+    def _summary_international_costs(
+        self, items: list[dict[str, Any]], totals: dict[str, Any],
+    ) -> tuple[Decimal, Decimal]:
+        fields = ("freight_value", "insurance_value")
+        original = [
+            (item.get("import_payload") or {}).get("international_costs_in_product")
+            for item in items
+        ]
+        if not any(original):
+            return self._decimal(totals.get("freight_value")), self._decimal(totals.get("insurance_value"))
+        amounts = {field: Decimal("0") for field in fields}
+        for item, costs in zip(items, original):
+            for field in fields:
+                amounts[field] += self._decimal((costs or {}).get(field, item.get(field)))
+        return amounts["freight_value"], amounts["insurance_value"]
 
     def _format_brl(self, value: Any) -> str:
         formatted = f"{self._decimal(value):,.2f}"
@@ -5725,8 +5717,9 @@ class ImportNfeService:
             import_payload = deepcopy(item.get("import_payload") or {})
             import_payload["international_costs_in_product"] = {
                 "original_product_value": self._money_text(product),
-                "freight_value": self._money_text(freight),
-                "insurance_value": self._money_text(insurance),
+                # Não arredondar cada parcela antes de somar para o resumo.
+                "freight_value": format(freight, "f"),
+                "insurance_value": format(insurance, "f"),
             }
             item["import_payload"] = import_payload
             item["product_value"] = self._money_text(value)
@@ -6257,7 +6250,9 @@ class ImportNfeService:
             updated_at=now,
         )
 
-    def _refresh_draft_payload_from_items(self, draft: NfeDraft) -> None:
+    def _refresh_draft_payload_from_items(
+        self, draft: NfeDraft, *, additional_update: dict[str, Any] | None = None,
+    ) -> None:
         rows = (
             NfeDraftItem.query
             .filter(NfeDraftItem.nfe_draft_id == draft.id)
@@ -6267,6 +6262,19 @@ class ImportNfeService:
         payload = dict(draft.fiscal_payload or {})
         payload["items"] = [self._item_to_payload(row) for row in rows]
         payload["totals"] = self.calculate_nfe_totals(payload["items"])
+        # Atualizar só durante a edição, já com o novo rateio. Validação e
+        # assinatura não devem reescrever o infCpl já conferido pelo operador.
+        if additional_update is not None and (
+            additional_update or (payload.get("additional_info") or {}).get("automatic_summary")
+        ):
+            payload["additional_info"] = self._build_import_additional_info(
+                duimp=payload.get("duimp") or {},
+                items=payload["items"],
+                totals=payload["totals"],
+                additional_costs=payload.get("additional_costs") or {},
+                previous=payload.get("additional_info") or {},
+                options=additional_update,
+            )
         expected_taxes = {}
         for check in (payload.get("reconciliation") or {}).get("checks") or []:
             name = str(check.get("name") or "")

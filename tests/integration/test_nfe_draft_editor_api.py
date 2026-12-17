@@ -1,4 +1,6 @@
 from datetime import datetime, timedelta
+from uuid import UUID
+from xml.etree import ElementTree as ET
 
 import jwt
 import pytest
@@ -6,6 +8,7 @@ import pytest
 from app import create_app
 from app.extensions import db
 from app.models import Client, ImportProcess, NfeDraft, NfeDraftItem, Organization, User
+from app.services.nfe_xml_builder import NfeXmlBuilder
 
 
 class TestConfig:
@@ -226,6 +229,84 @@ def test_additional_costs_reallocate_and_refresh_reconciliation(api):
     assert payload["totals"]["thc_value"] == "20.00"
     assert payload["reconciliation"]["status"] == "balanced"
     assert payload["audit_trail"][-1]["section"] == "additional_costs"
+
+
+def test_summary_survives_repeated_editor_saves_and_cost_changes(api):
+    client, headers, _, draft_id, item_id, _, _ = api
+    item = db.session.get(NfeDraftItem, UUID(item_id))
+    item.import_payload = {**item.import_payload, "international_costs_in_product": {
+        "original_product_value": "87.00", "freight_value": "10.50", "insurance_value": "2.50",
+    }}
+    db.session.commit()
+    url = f"/nfe-drafts/{draft_id}"
+    note = "Fatura 123. Manter esta observação."
+    legal = "Texto legal do cliente."
+    text = note
+    for fee in ("5.00", "7.00", "7.00"):
+        # O editor anterior devolve ao PATCH todo o infCpl, não só a observação.
+        response = client.patch(url, headers=headers, json={
+            "additional_costs": {"siscomex_fee": fee},
+            "additional_info": {"automatic_summary": True, "fiscal": "Fisco",
+                                "complementary": text, "legal_text": legal},
+        })
+        assert response.status_code == 200, response.get_json()
+        payload = response.get_json()["draft"]["fiscal_payload"]
+        text = payload["additional_info"]["complementary"]
+    assert text.count("Conforme DUIMP:") == 1
+    assert "TAXA SISCOMEX: R$ 7,00" in text
+    assert "FRETE INTERNACIONAL: R$ 10,50" in text
+    assert "SEGURO INTERNACIONAL: R$ 2,50" in text
+    assert text.count(note) == text.count(legal) == 1
+    assert payload["additional_info"]["manual_complementary"] == note
+    assert payload["additional_info"]["legal_text"] == legal
+    assert payload["totals"]["freight_value"] == payload["totals"]["insurance_value"] == "0.00"
+    root = ET.Element("infNFe")
+    NfeXmlBuilder()._build_additional_info(root, payload["additional_info"])
+    assert root.findtext(".//{*}infCpl") == text
+    assert root.findtext(".//{*}infAdFisco") == "Fisco"
+
+
+def test_legacy_repeated_prefixes_are_removed_only_for_this_duimp(api):
+    client, headers, _, draft_id, _, _, _ = api
+    url = f"/nfe-drafts/{draft_id}"
+    old = (
+        "Conforme DUIMP: 26BR0000000000-1. Registrada em: não informada. "
+        "II: R$ 0,00; TAXA SISCOMEX: R$ 154,23; FRETE INTERNACIONAL: R$ 0,00; "
+        "THC: R$ 0,00; AFRMM: R$ 0,00; TUM: R$ 0,00; SEGURO INTERNACIONAL: R$ 0,00; "
+        "COFINS: R$ 2.476,22; PIS: R$ 538,86."
+    )
+    other = old.replace("26BR0000000000-1", "26BR0000000001-0")
+    note = f"{other} Texto complementar livre."
+    combined = " ".join([old] * 5 + [old.replace("FRETE INTERNACIONAL: R$ 0,00",
+                                                  "FRETE INTERNACIONAL: R$ 6.756,10"), note])
+    response = client.patch(url, headers=headers, json={"additional_info": {
+        "automatic_summary": True, "complementary": combined,
+    }})
+    assert response.status_code == 200, response.get_json()
+    info = response.get_json()["draft"]["fiscal_payload"]["additional_info"]
+    assert info["complementary"].count("26BR0000000000-1") == 1
+    assert info["manual_complementary"] == note
+    assert info["complementary"].endswith(note)
+
+
+def test_manual_and_legal_text_survive_partial_updates_and_mode_switch(api):
+    client, headers, _, draft_id, _, _, _ = api
+    url = f"/nfe-drafts/{draft_id}"
+
+    def save(**changes):
+        response = client.patch(url, headers=headers, json={"additional_info": changes})
+        assert response.status_code == 200, response.get_json()
+        return response.get_json()["draft"]["fiscal_payload"]["additional_info"]
+
+    note = "Fatura A. Conforme DUIMP: referência livre. Fatura A."
+    manual = save(automatic_summary=False, complementary=note, legal_text="Base legal A.")
+    assert manual["complementary"] == note + " Base legal A."
+    assert save(fiscal="Texto fiscal")["complementary"] == manual["complementary"]
+    auto = save(automatic_summary=True, legal_text="Base legal B.")
+    assert auto["complementary"] == f'{auto["generated_summary"]} {note} Base legal B.'
+    assert auto["fiscal"] == "Texto fiscal"
+    assert save(automatic_summary=False, legal_text=None)["complementary"] == note
+    assert save(complementary=None)["complementary"] is None
 
 
 def test_item_metadata_update_cannot_restore_stale_cost_allocation(api):
