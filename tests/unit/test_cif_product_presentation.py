@@ -45,3 +45,30 @@ def test_cif_changes_xml_values_without_changing_tax_bases_or_invoice_total():
     assert totals["invoice_value"] == separated_totals["invoice_value"]
     assert totals["products_value"] == "2389.11"
     assert totals["freight_value"] == totals["insurance_value"] == "0.00"
+
+
+def test_cif_summary_rounds_after_summing_and_keeps_operator_replacement():
+    service = object.__new__(ImportNfeService)
+    items = service._include_international_costs_in_product([
+        {"product_value": "9000", "freight_value": "3378.04992", "insurance_value": "120.91518"}
+        for _ in range(2)
+    ])
+    inputs = {
+        "duimp": {"api_number": "26BR00000000001", "registration_date": "2026-12-16"},
+        "totals": {"freight_value": "0.00", "insurance_value": "0.00"},
+        "additional_costs": {},
+        "items": items,
+    }
+    summary = service._build_import_additional_info(**inputs, options={})["complementary"]
+    assert "FRETE INTERNACIONAL: R$ 6.756,10" in summary
+    assert "SEGURO INTERNACIONAL: R$ 241,83" in summary
+    custom = summary.replace("II:", "Desembaraçada em: 16.12.2026. II:")
+    updated = service._build_import_additional_info(
+        **inputs, options={"automatic_summary": True, "complementary": f"{summary} {custom}"}
+    )
+    assert updated["complementary"] == custom
+    assert updated["manual_complementary"] == custom
+    saved_again = service._build_import_additional_info(
+        **inputs, previous=updated, options={"complementary": custom}
+    )
+    assert saved_again["complementary"] == custom
