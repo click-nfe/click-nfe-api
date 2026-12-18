@@ -67,6 +67,7 @@ from app.services.nfe_context import NfeContextResolver
 from app.services.nfe_icms import validate_regime, validate_rule_icms
 from app.services.nfe_payment import payment_errors
 from app.services.nfe_xml_builder import NfeXmlBuilder
+from app.services.nfe_xml_text import item_text_errors, product_text
 from app.services.simplified_issuance import draft_defaults, reconcile
 from app.services.nfe_xml_signer import (
     NfeXmlSignatureError,
@@ -4263,9 +4264,25 @@ class ImportNfeService:
 
     def update_draft_item(self, draft: NfeDraft, item: NfeDraftItem, payload: dict[str, Any]) -> NfeDraftItem:
         self._assert_draft_editable(draft)
+        changes = payload.get("import_payload") or {}
+        if "description" in payload or "additional_info" in changes:
+            # Separar o prefixo antigo ANTES de trocar xProd. Texto digitado
+            # pelo operador (inclusive null para limpar) sempre tem prioridade.
+            current = item.import_payload or {}
+            name, extra = product_text(
+                item.description, current.get("additional_info"),
+                legacy=not current.get("separate_product_text"),
+            )
+            name, extra = product_text(
+                payload.get("description", name), changes.get("additional_info", extra), legacy=False,
+            )
+            errors = item_text_errors(name, extra)
+            if errors:
+                raise ValueError(next(iter(errors.values())))
+            item.description = name
+            item.import_payload = {**current, "additional_info": extra, "separate_product_text": True}
         allowed_fields = [
             "product_code",
-            "description",
             "ncm",
             "cfop",
             "cest",
@@ -4290,7 +4307,8 @@ class ImportNfeService:
                     # despesas; não aceite esses valores de volta no PATCH.
                     current = deepcopy(item.import_payload or {})
                     incoming = deepcopy(payload[field] or {})
-                    for managed in ("cost_allocation", "afrmm_value", "international_costs_in_product"):
+                    for managed in ("cost_allocation", "afrmm_value", "international_costs_in_product",
+                                    "additional_info", "separate_product_text"):
                         incoming.pop(managed, None)
                     item.import_payload = {**current, **incoming}
                 else:
@@ -5509,7 +5527,10 @@ class ImportNfeService:
             manufacturer_code = (
                 "0000" if manufacturer_fallback else item.get("manufacturer_code")
             )
-            item_additional_info = item.get("additional_info")
+            description, item_additional_info = product_text(
+                item["description"], item.get("additional_info"),
+                legacy=from_portal and not item.get("separate_product_text"),
+            )
             tax_rule_snapshot = None
             if classification and classification.tax_rule:
                 tax_rule_snapshot = deepcopy(
@@ -5531,7 +5552,7 @@ class ImportNfeService:
                         if from_portal
                         else item["product_code"]
                     ),
-                    "description": item["description"],
+                    "description": description,
                     "additional_info": item_additional_info,
                     "ncm": item["ncm"],
                     "cfop": cfop,
@@ -5607,6 +5628,7 @@ class ImportNfeService:
                             else None
                         ),
                         "additional_info": item_additional_info,
+                        "separate_product_text": True,
                         "exporter_code": item.get("exporter_code") or duimp.get("exporter_code"),
                         "drawback_number": item.get("drawback_number"),
                     },
@@ -5902,10 +5924,13 @@ class ImportNfeService:
                     "field": f"{prefix}.product_code",
                     "message": "Código do produto deve ter no máximo 60 caracteres.",
                 })
-            description = str(item.get("description") or "").strip()
-            if not description:
-                errors.append({"field": f"{prefix}.description", "message": "Descrição do item é obrigatória."})
-            elif description.casefold() == "mercadoria importada":
+            description, extra = product_text(
+                item.get("description"), item.get("additional_info"),
+                legacy=not (item.get("import_payload") or {}).get("separate_product_text"),
+            )
+            for field, message in item_text_errors(description, extra).items():
+                errors.append({"field": f"{prefix}.{field}", "message": message})
+            if description.casefold() == "mercadoria importada":
                 errors.append(
                     {
                         "field": f"{prefix}.description",

@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from ..integrations.portal_unico import DuimpIdentifier
+from .nfe_xml_text import product_prefix, xml_text
 from .portal_item_fiscal import portal_rtc_classification, without_embedded_additions
 
 
@@ -181,6 +182,7 @@ class DuimpNormalizer:
             "product_version": self._string(product.get("versao")),
             "description": description,
             "additional_info": additional_info,
+            "separate_product_text": True,
             "complementary_description": self._string(merchandise.get("descricao")),
             "ncm": self._digits(product.get("ncm")),
             "cest": self._digits(product.get("cest") or catalog.get("cest"))
@@ -523,18 +525,10 @@ class DuimpNormalizer:
             if normalized and normalized not in parts:
                 parts.append(normalized)
 
-        description = " ".join(parts) or "Mercadoria importada"
-        if len(description) <= 120:
-            return description, None
-
-        truncated = description[:120].rstrip()
-        if (
-            len(truncated) == 120
-            and not description[120].isspace()
-            and " " in truncated
-        ):
-            truncated = truncated.rsplit(" ", 1)[0]
-        return truncated, description[:500]
+        text = xml_text("xProd", " ".join(parts) or "Mercadoria importada")
+        description = product_prefix(text, 120)
+        remainder = text[len(description):].lstrip()
+        return description, product_prefix(remainder, 500) or None
 
     @classmethod
     def _nfe_product_description(

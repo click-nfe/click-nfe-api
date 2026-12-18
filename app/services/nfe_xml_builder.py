@@ -7,7 +7,7 @@ from typing import Any
 from xml.etree import ElementTree as ET
 
 from app.services.nfe_icms import validate_regime
-from app.services.nfe_xml_text import xml_text
+from app.services.nfe_xml_text import product_text, xml_text
 from app.services.nfe_technical_contact import fields as technical_fields
 
 
@@ -157,11 +157,15 @@ class NfeXmlBuilder:
             self._optional(parent, "fone", address.get("phone"))
 
     def _build_item(self, parent: ET.Element, payload: dict[str, Any], item: dict[str, Any]) -> None:
+        description, extra = product_text(
+            item.get("description"), item.get("additional_info"),
+            legacy=not (item.get("import_payload") or {}).get("separate_product_text"),
+        )
         det = ET.SubElement(parent, self._tag("det"), {"nItem": str(item["item_number"])})
         prod = ET.SubElement(det, self._tag("prod"))
         self._text(prod, "cProd", item.get("product_code"))
         self._text(prod, "cEAN", item.get("gtin") or "SEM GTIN")
-        self._text(prod, "xProd", item.get("description"))
+        self._text(prod, "xProd", description or None)
         self._text(prod, "NCM", item.get("ncm"))
         self._optional(prod, "CEST", item.get("cest"))
         self._optional(prod, "cBenef", item.get("benefit_code"))
@@ -183,7 +187,7 @@ class NfeXmlBuilder:
         self._build_taxes(
             det, item.get("tax_payload") or {}, crt=(payload.get("issuer") or {}).get("tax_regime")
         )
-        self._optional(det, "infAdProd", item.get("additional_info"))
+        self._optional(det, "infAdProd", extra)
         if (item.get("tax_payload") or {}).get("ibs_cbs"):
             self._text(det, "vItem", (item.get("tax_payload") or {}).get("rtc_invoice_value") or self._rtc_item_value(item))
 

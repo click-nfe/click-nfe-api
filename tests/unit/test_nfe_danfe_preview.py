@@ -9,7 +9,38 @@ from app.services.nfe_danfe_preview import (
     render_unnumbered_danfe_preview,
 )
 from app.services.nfe_xml_builder import NfeXmlBuilder
+from app.services.nfe_xsd_validator import NfeXsdValidator
 from tests.unit.test_nfe_xml_builder import payload
+
+
+def test_legacy_500_character_item_renders_once_and_fits_numbered_xml():
+    data = payload()
+    name = "Medidor " + "A" * 108
+    info = (name + " Resistência de 100 a 950 Ω. ").ljust(500, "X")
+    data["items"][0].update(description=name, additional_info=info)
+    original = deepcopy(data)
+    builder = NfeXmlBuilder()
+    xml = builder.build(data, access_key="41260700000000000191550010000144221763362375")
+    assert NfeXsdValidator().validate(xml, allow_unsigned=True).is_valid
+    working = builder.build_unnumbered(data)
+    for content in (xml, working):
+        assert content.count(name) == 1
+        assert "<infAdProd>Resistência de 100 a 950 OHMS." in content
+    legacy = working.replace(info[len(name) + 1:].replace("Ω", "OHMS"), info)
+    assert "950 Ω" in legacy
+    for content in (working, legacy):
+        pdf = render_unnumbered_danfe_preview(content)
+        text = " ".join(" ".join(p.extract_text() for p in PdfReader(BytesIO(pdf)).pages).split())
+        assert text.count("Medidor") == 1
+        assert "950 OHMS" in text
+    assert data == original
+
+
+def test_preview_reports_an_unsupported_character_instead_of_failing_with_500():
+    data = payload()
+    data["items"][0]["additional_info"] = "Modelo ★"
+    with pytest.raises(DanfePreviewError, match="★"):
+        render_unnumbered_danfe_preview(NfeXmlBuilder().build_unnumbered(data))
 
 
 def test_preview_shows_import_taxes_in_the_top_summary():

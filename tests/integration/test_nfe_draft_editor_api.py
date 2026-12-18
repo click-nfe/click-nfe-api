@@ -343,6 +343,56 @@ def test_item_metadata_update_cannot_restore_stale_cost_allocation(api):
     assert detail["items"][0]["import_payload"]["manufacturer_code"] == "FAB-1"
 
 
+def test_edit_legacy_product_and_clear_complement_without_changing_import_data(api):
+    client, headers, _, draft_id, item_id, _, _ = api
+    url = f"/nfe-drafts/{draft_id}"
+    row = db.session.get(NfeDraftItem, UUID(item_id))
+    name = "Medidor " + "A" * 108
+    row.description = name
+    row.import_payload = {**row.import_payload, "additional_info": name + " Faixa de 950 Ω."}
+    db.session.commit()
+
+    def detail():
+        return client.get(url, headers=headers).get_json()
+
+    def change(**changes):
+        response = client.patch(f"{url}/items/{item_id}", headers=headers, json=changes)
+        assert response.status_code == 200, response.get_json()
+        return response.get_json()
+
+    original = detail()["items"][0]
+    assert original["product_text"]["additional_info"] == "Faixa de 950 OHMS."
+    assert original["import_payload"]["additional_info"].startswith(name)
+    renamed = change(description="Medidor de precisão")
+    assert renamed["import_payload"]["additional_info"] == "Faixa de 950 OHMS."
+    change(import_payload={"additional_info": "  Faixa 10 a 950 Ω. ", "sequence_number": "1"})
+    edited = detail()
+    assert edited["draft"]["fiscal_payload"]["items"][0]["additional_info"] == "Faixa 10 a 950 OHMS."
+    assert edited["items"][0]["description"] == "Medidor de precisão"
+    assert edited["items"][0]["tax_payload"] == original["tax_payload"]
+    change(import_payload={"additional_info": None})
+    cleared = detail()
+    assert cleared["draft"]["fiscal_payload"]["items"][0]["additional_info"] is None
+    assert cleared["items"][0]["import_payload"]["sequence_number"] == "1"
+    assert cleared["items"][0]["import_payload"]["addition_number"] == "1"
+    assert cleared["draft"]["fiscal_payload"]["totals"] == edited["draft"]["fiscal_payload"]["totals"]
+
+
+@pytest.mark.parametrize("changes", [
+    {"description": "  "}, {"description": "A" * 121},
+    {"import_payload": {"additional_info": "A" * 495 + "5 Ω"}},
+    {"import_payload": {"additional_info": "Modelo ★"}},
+    {"import_payload": {"additional_info": ["valor inválido"]}},
+])
+def test_item_text_rejected_before_writing(api, changes):
+    client, headers, _, draft_id, item_id, _, _ = api
+    response = client.patch(f"/nfe-drafts/{draft_id}/items/{item_id}", headers=headers, json=changes)
+    assert response.status_code == 400
+    row = db.session.get(NfeDraftItem, UUID(item_id))
+    assert row.description == "Mercadoria para teste do editor"
+    assert not row.import_payload.get("additional_info")
+
+
 def test_draft_editor_rejects_zero_bacen_country_code(api):
     client, headers, _, draft_id, _, _, _ = api
     response = client.patch(
