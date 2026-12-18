@@ -4,6 +4,7 @@ from marshmallow import EXCLUDE, Schema, ValidationError, fields, validate, vali
 from marshmallow_sqlalchemy import SQLAlchemyAutoSchema, auto_field
 
 from app.models.import_process import NfeNumberSequence
+from app.services.nfe_xml_text import product_text
 
 from ..models import (
     DuimpSnapshot,
@@ -87,8 +88,17 @@ class NfeDraftItemSchema(BaseAutoSchema):
         model = NfeDraftItem
 
     id = auto_field(dump_only=True)
+    product_text = fields.Method("get_product_text", dump_only=True)
     created_at = auto_field(dump_only=True)
     updated_at = auto_field(dump_only=True)
+
+    def get_product_text(self, item):
+        data = item.import_payload or {}
+        name, extra = product_text(
+            item.description, data.get("additional_info"),
+            legacy=not data.get("separate_product_text"),
+        )
+        return {"description": name, "additional_info": extra}
 
 
 class NfeXmlVersionSchema(BaseAutoSchema):
@@ -410,6 +420,12 @@ class UpdateNfeDraftItemSchema(Schema):
     discount_value = fields.Decimal(as_string=True)
     other_value = fields.Decimal(as_string=True)
     import_payload = fields.Dict(allow_none=True)
+
+    @validates_schema
+    def validate_item_info(self, data, **kwargs):
+        info = (data.get("import_payload") or {}).get("additional_info")
+        if info is not None and not isinstance(info, str):
+            raise ValidationError("Informe um texto ou nulo.", field_name="import_payload.additional_info")
 
 
 class NfeDraftAdditionalCostsSchema(Schema):

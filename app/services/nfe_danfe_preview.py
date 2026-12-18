@@ -6,9 +6,11 @@ import re
 from io import BytesIO
 
 from brazilfiscalreport.danfe import DanfeConfig, FooterStamp
+from fpdf.errors import FPDFUnicodeEncodingException
 from lxml import etree
 
 from .nfe_danfe_layout import RtcDanfe
+from .nfe_xml_text import product_text
 
 
 NAMESPACE = "http://www.portalfiscal.inf.br/nfe"
@@ -98,11 +100,25 @@ def render_unnumbered_danfe_preview(xml_content: str) -> bytes:
     # third-party layout engine. The downloaded XML is never changed or stored.
     inf.set("Id", "NFe" + _UnnumberedDanfe._temporary_key)
     etree.SubElement(ide, N + "nNF").text = "0"
+    # XMLs de trabalho exportados antes da normalização de unidades ainda
+    # podem conter símbolos gregos. Não reinterpretar XMLs fiscais assinados.
+    for detail in inf.findall(N + "det"):
+        name = detail.find(f"{N}prod/{N}xProd")
+        extra = detail.find(N + "infAdProd")
+        if name is None:
+            continue
+        original = (name.text or "", extra.text if extra is not None else None)
+        if any(symbol in (value or "") for value in original for symbol in "ΩΩμ"):
+            name.text, complement = product_text(*original, legacy=True)
+            if extra is not None:
+                extra.text = complement
     try:
         return bytes(_UnnumberedDanfe(
             xml=etree.tostring(root, encoding="utf-8"),
             config=_preview_config(unnumbered=True),
         ).output())
+    except FPDFUnicodeEncodingException as exc:
+        raise DanfePreviewError(f"Caractere {exc.character!r} incompatível com o DANFE. Revise o texto do rascunho.") from exc
     except (ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
         raise DanfePreviewError("O leiaute da prévia não pôde ser gerado a partir do XML de trabalho.") from exc
 
@@ -144,5 +160,7 @@ def render_danfe_preview(xml_content: str) -> bytes:
     try:
         sanitized_xml = etree.tostring(root, encoding="utf-8")
         return bytes(RtcDanfe(xml=sanitized_xml, config=_preview_config()).output())
+    except FPDFUnicodeEncodingException as exc:
+        raise DanfePreviewError(f"Caractere {exc.character!r} incompatível com o DANFE. Confira o XML da versão selecionada.") from exc
     except (ValueError, KeyError, TypeError, AttributeError, IndexError) as exc:
         raise DanfePreviewError("O leiaute da prévia não pôde ser gerado a partir do XML.") from exc
