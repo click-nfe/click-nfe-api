@@ -3566,6 +3566,7 @@ class ImportNfeService:
             raise ValueError("Plano de notas ativo não encontrado.")
 
         results = []
+        signed_count = 0
         for document in plan.documents:
             draft = self._latest_active_document_draft(document)
             if draft is None:
@@ -3575,8 +3576,15 @@ class ImportNfeService:
                     "message": "Gere o rascunho desta NF-e filha primeiro.",
                 })
                 continue
-            # A assinatura também atualiza o horário do rascunho. Não trate
-            # essa alteração como uma edição que permita refazer o XML.
+            # Regenerar uma filha não substitui o XML das irmãs já assinadas.
+            signed = NfeXmlVersion.query.filter_by(nfe_draft_id=draft.id, xml_type="signed").order_by(
+                NfeXmlVersion.version_number.desc()).first()
+            if signed:
+                signed_count += 1
+                results.append({"planned_document_id": str(document.id), "draft_id": str(draft.id),
+                                "xml_version_id": str(signed.id), "success": signed.xsd_valid is True,
+                                "xsd_valid": signed.xsd_valid, "xsd_errors": signed.xsd_errors or []})
+                continue
             self._assert_draft_editable(draft)
             try:
                 latest_xml = (
@@ -3627,6 +3635,8 @@ class ImportNfeService:
                     "validation_errors": draft.validation_errors or [],
                 })
 
+        if signed_count and signed_count == len(results):
+            raise ValueError("Todas as notas já foram assinadas. Não há XML a gerar.")
         all_valid = bool(results) and all(
             result.get("xsd_valid") is True for result in results
         )
@@ -4745,6 +4755,7 @@ class ImportNfeService:
         *,
         certificate_id=None,
     ) -> dict[str, Any]:
+        draft = self._lock_numbered_draft(draft.id)
         if xml_version.nfe_draft_id != draft.id:
             raise ValueError("Versão XML não pertence ao rascunho informado.")
         xml_type = getattr(xml_version.xml_type, "value", xml_version.xml_type)
