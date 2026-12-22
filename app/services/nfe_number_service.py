@@ -3,6 +3,7 @@ import re
 
 from sqlalchemy import func
 
+from app.auth import has_admin_tag
 from app.models import Client, NfeDraft
 from app.models.nfe_issuance import NfeIssuance
 
@@ -72,7 +73,7 @@ class NfeNumberSequenceService:
             raise ValueError("Sequência numérica da NF-e atingiu o número máximo permitido.")
         if not sequence and requested is None:
             raise ValueError("Sequência numérica da NF-e não configurada para este importador, ambiente, modelo e série.")
-        if requested is not None and (not sequence or number > minimum) and getattr(self.current_user, "role", None) != "admin":
+        if requested is not None and (not sequence or number > minimum) and not has_admin_tag(self.current_user):
             raise ValueError("Um administrador deve iniciar a série ou autorizar o avanço do contador.")
         now = datetime.now()
         if not sequence:

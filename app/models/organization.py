@@ -1,5 +1,5 @@
 
-from sqlalchemy import Boolean, Column, String
+from sqlalchemy import Boolean, Column, String, Text
 from sqlalchemy.orm import relationship
 
 from app.models.utils import TimestampMixin, uuid_pk
@@ -15,6 +15,7 @@ class Organization(TimestampMixin, Base):
     cnpj = Column(String(14), nullable=True, unique=True, index=True)
     email = Column(String(255), nullable=True)
     telefone = Column(String(64), nullable=True)
+    logo_url = Column(Text, nullable=True)
     ativo = Column(Boolean, nullable=False, default=True)
 
     users = relationship("User", back_populates="organization", lazy=True)

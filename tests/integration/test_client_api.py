@@ -31,6 +31,7 @@ def api():
             nome="Operador Teste",
             email="operador-clientes@example.invalid",
             role="admin",
+            access_tags=["admin"],
             ativo=True,
         )
         user.set_password("test-password")

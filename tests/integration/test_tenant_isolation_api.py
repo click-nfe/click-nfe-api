@@ -47,6 +47,7 @@ def _user(organization, *, name: str, email: str, role: str = "admin") -> User:
         nome=name,
         email=email,
         role=role,
+        access_tags=["admin"] if role == "admin" else [],
         ativo=True,
     )
     user.set_password("test-password")
@@ -159,6 +160,7 @@ def test_public_registration_creates_a_separate_organization(tenant_api):
             "password": "uma-senha-segura-com-20-caracteres",
             "organization_name": "Nova Organização",
             "organization_slug": "nova-organizacao",
+            "cnpj": "03114340000131",
         },
     )
 
@@ -197,7 +199,7 @@ def test_admin_creates_additional_user_only_in_own_organization(tenant_api):
             "nome": "Novo Admin A",
             "email": "novo-admin-a@example.invalid",
             "password": "senha-segura",
-            "role": "admin",
+            "access_tags": ["admin"],
             "organization_id": str(tenant_api["organization_b"].id),
         },
     )
@@ -319,13 +321,12 @@ def test_inactive_organization_cannot_login_or_use_existing_token(tenant_api):
     assert authenticated.status_code == 403
     assert authenticated.get_json()["error"] == "organization_inactive"
     assert refreshed.status_code == 401
-from app.models import User
 
 
 def test_admin_edits_only_own_organization(tenant_api):
     client = tenant_api["client"]
     response = client.patch("/organizations/me", headers=tenant_api["headers_a"],
-                            json={"nome": "Organização A Atualizada", "email": "fiscal@example.invalid"})
+                            json={"nome": "Organização A Atualizada", "telefone": "4133334444"})
     assert response.status_code == 200
     assert response.get_json()["organization"]["nome"] == "Organização A Atualizada"
     assert tenant_api["organization_b"].nome == "Organização B"
@@ -356,7 +357,7 @@ def test_user_creation_and_tag_update_scoped_to_tenant(tenant_api):
     client = tenant_api["client"]
     headers = tenant_api["headers_a"]
     payload = {"nome": "Nova Operadora", "email": "nova@example.invalid", "password": "senha-segura",
-               "role": "operacao", "access_tags": ["clientes"]}
+               "access_tags": ["clientes"]}
     response = client.post("/users", headers=headers, json=payload)
     assert response.status_code == 201
     user_id = response.get_json()["data"]["id"]
@@ -366,6 +367,68 @@ def test_user_creation_and_tag_update_scoped_to_tenant(tenant_api):
                           json={"access_tags": ["processos"], "ativo": True})
     assert response.status_code == 200
     assert response.get_json()["data"]["access_tags"] == ["processos"]
-    assert client.post("/users", headers=headers, json={**payload, "email": "bad@example.invalid", "access_tags": ["admin"]}).status_code == 400
+    assert client.post("/users", headers=headers, json={**payload, "email": "bad@example.invalid", "access_tags": ["unknown"]}).status_code == 400
     assert client.delete(f"/users/user/{tenant_api['admin_a'].id}", headers=headers).status_code == 409
     assert User.query.filter_by(email="nova@example.invalid").first().organization_id == tenant_api["organization_a"].id
+
+
+def test_tags_are_authoritative_even_with_old_token(tenant_api):
+    client, admin = tenant_api["client"], tenant_api["headers_a"]
+    member = tenant_api["member_a"]
+    url = f"/users/user/{member.id}"
+    headers = {"Authorization": f"Bearer {_token(tenant_api['app'], member)}"}
+    assert client.put(url, headers=headers, json={"access_tags": ["admin"]}).status_code == 403
+    assert client.put(url, headers=admin, json={"role": "admin"}).status_code == 400
+    assert client.put(url, headers=admin, json={"access_tags": ["admin"]}).status_code == 200
+    assert client.get("/users", headers=headers).status_code == 200
+    assert client.put(url, headers=headers, json={"access_tags": ["clientes"]}).status_code == 409
+    stale = {"Authorization": f"Bearer {_token(tenant_api['app'], member)}"}
+    assert client.put(url, headers=admin, json={"access_tags": ["configuracoes"]}).status_code == 200
+    assert client.get("/users", headers=stale).status_code == 403
+    member.role = "admin"  # Legacy column alone cannot grant permission.
+    db.session.commit()
+    assert client.get("/users", headers=stale).status_code == 403
+
+
+def test_organization_rejects_protected_fields_and_normalizes_logo(tenant_api):
+    from base64 import b64encode
+    from io import BytesIO
+    from PIL import Image
+
+    client, admin = tenant_api["client"], tenant_api["headers_a"]
+    for change in [{"cnpj": "03114340000131"}, {"email": "novo@example.org"},
+                   {"logo_url": "https://example.org/logo"}, {"logo_url": "data:image/png;base64,YWJj"}]:
+        response = client.patch("/organizations/me", headers=admin, json={"nome": "Erro", **change})
+        assert response.status_code == 400
+        assert tenant_api["organization_a"].nome == "Organização A"
+    data = BytesIO()
+    Image.new("RGB", (240, 90), "blue").save(data, "PNG")
+    logo = "data:image/png;base64," + b64encode(data.getvalue()).decode()
+    response = client.patch("/organizations/me", headers=admin, json={"logo_url": logo})
+    assert response.status_code == 200
+    assert response.get_json()["organization"]["logo_url"].startswith("data:image/webp;base64,")
+    assert tenant_api["organization_b"].logo_url is None
+    assert client.patch("/organizations/me", headers=admin, json={"logo_url": None}).status_code == 200
+    assert tenant_api["organization_a"].logo_url is None
+
+
+def test_admin_tag_migration_preserves_legacy_access(tenant_api):
+    from flask_migrate import downgrade, stamp, upgrade
+    from sqlalchemy import text
+
+    admin = tenant_api["admin_a"]
+    member = tenant_api["member_a"]
+    admin.access_tags = ["processos"]
+    member.access_tags = ["clientes", "emissao"]
+    db.session.commit()
+    db.session.execute(text("ALTER TABLE organizations DROP COLUMN logo_url"))
+    db.session.commit()
+    stamp(revision="a7d14e03796c")
+    upgrade()
+    db.session.expire_all()
+    assert admin.access_tags == ["processos", "admin"]
+    assert member.access_tags == ["clientes", "emissao"]
+    assert tenant_api["client"].get("/users", headers=tenant_api["headers_a"]).status_code == 200
+    downgrade(revision="a7d14e03796c")
+    db.session.expire_all()
+    assert admin.access_tags == ["processos"]

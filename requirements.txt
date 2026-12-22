@@ -19,4 +19,5 @@ cryptography>=44,<50
 reportlab>=4.2,<5
 BrazilFiscalReport==1.1.1
 requests>=2.32,<3
+Pillow>=12.1,<13
 XlsxWriter

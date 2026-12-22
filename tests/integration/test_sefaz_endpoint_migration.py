@@ -40,6 +40,7 @@ def test_new_catalog_resolves_27_states_and_retains_production_rows(tmp_path):
     with app.app_context():
         upgrade(revision="e62a7b9c104d")
         # Test this migration independently: the unrelated CIF revision uses PostgreSQL ALTER DEFAULT.
+        upgrade(revision="f4b8c2d901ae")  # A migração de Admin requer a coluna de tags.
         stamp(revision="91c45e62a83f")
         upgrade(revision="5a7e91b2c4d6")
         # A local production adjustment must not be overwritten by the new seed.

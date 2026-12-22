@@ -42,6 +42,7 @@ def api(tmp_path):
             nome="Administrador",
             email="certificado@example.invalid",
             role="admin",
+            access_tags=["admin"],
             ativo=True,
         )
         user.set_password("test-password")
