@@ -6,7 +6,7 @@ from zipfile import ZIP_DEFLATED, ZipFile
 from flask import Blueprint, Response, current_app, g, jsonify, request
 from marshmallow import ValidationError
 
-from ..auth import ADMIN_ROLE, auth_required
+from ..auth import auth_required, has_admin_tag
 from ..extensions import db
 from ..integrations.portal_unico import (
     PortalUnicoImporterRepresentationError,
@@ -717,7 +717,7 @@ def prepare_simplified_xmls(process_id: str):
     costs = {key: value.strip() for key, value in costs.items() if value.strip()}
     if not isinstance(request_data.get("sign", False), bool):
         return bad_request_response(ValueError("A opção de assinatura deve ser verdadeira ou falsa."))
-    if request_data.get("sign") and g.current_user.role != ADMIN_ROLE:
+    if request_data.get("sign") and not has_admin_tag(g.current_user):
         return jsonify({"error": "forbidden", "message": "Somente um administrador pode assinar o XML."}), 403
     number = request_data.get("number")
     if number is not None and (type(number) is not int or number < 1 or number > 999999999):

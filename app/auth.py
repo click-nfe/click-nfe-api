@@ -9,8 +9,12 @@ from .extensions import db
 from .models import RefreshToken, User
 
 
-ADMIN_ROLE = "admin"
-ACCESS_TAGS = ("clientes", "processos", "emissao", "configuracoes")
+ACCESS_TAGS = ("clientes", "processos", "emissao", "configuracoes", "admin")
+
+
+def has_admin_tag(user) -> bool:
+    tags = getattr(user, "access_tags", None)
+    return isinstance(tags, list) and "admin" in tags
 
 
 def required_access_tag(path: str, method: str) -> str | None:
@@ -28,6 +32,9 @@ def required_access_tag(path: str, method: str) -> str | None:
         if method in {"GET", "HEAD"}:
             return "clientes|processos|emissao"
         return "clientes"
+    # O indicador no cabeçalho só informa a disponibilidade pública do serviço.
+    if path == "/organizations/me/integrations/portal-unico/availability" and method in {"GET", "HEAD"}:
+        return None
     if path.startswith("/organizations/me/integrations"):
         return "configuracoes"
     return None
@@ -38,11 +45,11 @@ def serialize_identity(identity) -> dict:
         "id": str(identity.id),
         "nome": identity.nome,
         "email": identity.email,
-        "role": identity.role,
+        "role": "admin" if has_admin_tag(identity) else "user",
         "setor": identity.setor,
         "tipo": "user",
         "organizationId": str(identity.organization_id) if identity.organization_id else None,
-        "access_tags": list(ACCESS_TAGS) if identity.role == ADMIN_ROLE else list(identity.access_tags or []),
+        "access_tags": list(ACCESS_TAGS) if has_admin_tag(identity) else list(identity.access_tags or []),
     }
 
 
@@ -59,7 +66,7 @@ def _jwt_payload(identity, principal_type: str, token_type: str, expires_in: int
     return {
         "sub": str(identity.id),
         "email": identity.email,
-        "role": ADMIN_ROLE if principal_type == "admin" else identity.role,
+        "role": "admin" if has_admin_tag(identity) else "user",
         "principal_type": principal_type,
         "type": token_type,
         "jti": str(uuid4()),
@@ -134,7 +141,7 @@ def auth_required(fn):
             ), 403
 
         required = required_access_tag(request.path, request.method)
-        if identity.role != ADMIN_ROLE and required and not set(required.split("|")) & set(identity.access_tags or []):
+        if not has_admin_tag(identity) and required and not set(required.split("|")) & set(identity.access_tags or []):
             return jsonify({
                 "error": "access_tag_required",
                 "message": "Seu usuário não possui a tag de acesso necessária para esta operação.",
@@ -142,7 +149,7 @@ def auth_required(fn):
             }), 403
 
         g.current_user = identity
-        g.current_user_type = "admin" if identity.role == ADMIN_ROLE else "user"
+        g.current_user_type = "admin" if has_admin_tag(identity) else "user"
         g.current_identity = serialize_identity(identity)
         return fn(*args, **kwargs)
 
@@ -153,24 +160,8 @@ def admin_required(fn):
     @wraps(fn)
     @auth_required
     def wrapper(*args, **kwargs):
-        if g.current_user.role != ADMIN_ROLE:
+        if not has_admin_tag(g.current_user):
             return jsonify({"error": "Forbidden"}), 403
         return fn(*args, **kwargs)
 
     return wrapper
-
-
-def roles_required(*roles):
-    def decorator(fn):
-        @wraps(fn)
-        @auth_required
-        def wrapper(*args, **kwargs):
-            if g.current_user.role == ADMIN_ROLE:
-                return fn(*args, **kwargs)
-            if g.current_user.role not in roles:
-                return jsonify({"error": "Forbidden"}), 403
-            return fn(*args, **kwargs)
-
-        return wrapper
-
-    return decorator

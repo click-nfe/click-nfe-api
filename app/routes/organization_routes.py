@@ -1,9 +1,9 @@
-from flask import Blueprint, current_app, g, jsonify
+from flask import Blueprint, current_app, g, jsonify, request
 from sqlalchemy import func
 from marshmallow import ValidationError
 
 from ..auth import admin_required, auth_required
-from ..cnpj import is_valid_cnpj, normalize_cnpj
+from ..services.organization_profile import MAX_LOGO_CHARS, contact_phone, organization_logo
 from ..extensions import db
 from ..integrations.portal_unico.availability import portal_unico_availability
 from ..integrations.portal_unico import (
@@ -69,10 +69,12 @@ def get_my_organization():
 @organization_bp.patch("/me")
 @admin_required
 def update_my_organization():
+    if request.content_length is not None and request.content_length > MAX_LOGO_CHARS + 8192:
+        return jsonify({"error": "validation_error", "message": "A imagem deve ter no máximo 1 MB."}), 413
     payload = json_payload()
-    allowed = {"nome", "cnpj", "email", "telefone"}
+    allowed = {"nome", "telefone", "logo_url"}
     if not payload or set(payload) - allowed:
-        return jsonify({"error": "validation_error", "message": "Informe apenas nome, CNPJ, email e telefone."}), 400
+        return jsonify({"error": "validation_error", "message": "Altere apenas nome, telefone e imagem da empresa."}), 400
     org = db.session.get(Organization, g.current_user.organization_id)
     if "nome" in payload:
         nome = payload["nome"]
@@ -80,23 +82,15 @@ def update_my_organization():
             return jsonify({"error": "validation_error", "message": "Nome da organização inválido."}), 400
         if Organization.query.filter(func.lower(Organization.nome) == nome.strip().lower(), Organization.id != org.id).first():
             return jsonify({"error": "name_in_use", "message": "Nome da organização já está em uso."}), 409
+    try:
+        phone = contact_phone(payload["telefone"]) if "telefone" in payload else org.telefone
+        logo = organization_logo(payload["logo_url"]) if "logo_url" in payload else org.logo_url
+    except ValueError as exc:
+        return jsonify({"error": "validation_error", "message": str(exc)}), 400
+    if "nome" in payload:
         org.nome = nome.strip()
-    if "cnpj" in payload:
-        cnpj = normalize_cnpj(payload["cnpj"]) if isinstance(payload["cnpj"], str) else ""
-        if cnpj and not is_valid_cnpj(cnpj):
-            return jsonify({"error": "validation_error", "message": "CNPJ inválido."}), 400
-        if cnpj and Organization.query.filter(Organization.cnpj == cnpj, Organization.id != org.id).first():
-            return jsonify({"error": "cnpj_in_use", "message": "CNPJ já está em uso."}), 409
-        org.cnpj = cnpj or None
-    for field, limit in (("email", 255), ("telefone", 64)):
-        if field in payload:
-            value = payload[field]
-            if value is not None and (not isinstance(value, str) or len(value.strip()) > limit):
-                return jsonify({"error": "validation_error", "message": f"{field.capitalize()} inválido."}), 400
-            value = value.strip() if isinstance(value, str) else ""
-            if field == "email" and value and ("@" not in value or value.startswith("@") or value.endswith("@")):
-                return jsonify({"error": "validation_error", "message": "Email inválido."}), 400
-            setattr(org, field, value or None)
+    org.telefone = phone
+    org.logo_url = logo
     db.session.commit()
     return jsonify({"organization": organization_schema.dump(org)})
 

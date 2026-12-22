@@ -222,6 +222,16 @@ O comando recusa execução quando `APP_ENV` não é `development`. Para cadastr
 pela plataforma, `POST /auth/register` cria uma nova organização e o primeiro
 administrador com senha de 16 a 128 caracteres. O endpoint é público; novos
 usuários da organização continuam sendo criados pelo administrador autenticado.
+O cadastro exige `cnpj` válido e aceita `telefone` como contato opcional da empresa.
+Em `PATCH /organizations/me` o administrador pode alterar somente `nome`, `telefone`
+e `logo_url` (imagem JPG, PNG ou WebP estática em data URL de até 1 MiB e 12 MP;
+`null` remove a imagem). CNPJ e e-mail de contato são somente leitura.
+
+As rotas de gestão de usuários recebem `access_tags`, sem `role`. A tag `admin`
+inclui todos os módulos; apenas administradores podem concedê-la. A migração
+`ca91314e5eb8` inclui a tag nos administradores existentes e cria a coluna da
+imagem. Publique a API com a migração antes da interface, na mesma janela de
+atualização: o formulário antigo de cadastro não informa o CNPJ.
 Para produção, veja `docs/deploy-supabase-cloud-run-vercel.md`.
 
 Para remover integralmente o schema em um banco local descartável:

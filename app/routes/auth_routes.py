@@ -6,7 +6,9 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from ..auth import ACCESS_TAGS, auth_required, decode_token, generate_tokens, serialize_identity
+from ..cnpj import is_valid_cnpj, normalize_cnpj
 from ..extensions import db
+from ..services.organization_profile import contact_phone
 from ..models import Organization, RefreshToken, User
 from ..schemas import LoginSchema, RefreshSchema
 
@@ -22,13 +24,20 @@ def register():
         return jsonify({"error": "validation_error", "message": "Cadastro muito grande."}), 413
 
     data = request.get_json(silent=True)
-    expected = {"organization_name", "organization_slug", "name", "email", "password"}
-    if not isinstance(data, dict) or set(data) != expected:
+    expected = {"organization_name", "organization_slug", "cnpj", "name", "email", "password"}
+    if not isinstance(data, dict) or set(data) - {"telefone"} != expected:
         return jsonify({"error": "validation_error", "message": "Preencha todos os campos do cadastro."}), 400
 
     if any(not isinstance(data[key], str) for key in expected):
         return jsonify({"error": "validation_error", "message": "Campos inválidos."}), 400
 
+    cnpj = normalize_cnpj(data["cnpj"])
+    if not is_valid_cnpj(cnpj):
+        return jsonify({"error": "invalid_cnpj", "message": "Informe um CNPJ válido."}), 400
+    try:
+        phone = contact_phone(data.get("telefone"))
+    except ValueError as exc:
+        return jsonify({"error": "invalid_phone", "message": str(exc)}), 400
     org_name = data["organization_name"].strip()
     slug = data["organization_slug"].strip()
     name = data["name"].strip()
@@ -52,6 +61,9 @@ def register():
         if Organization.query.filter(db.func.lower(Organization.nome) == org_name.lower()).first():
             db.session.rollback()
             return jsonify({"error": "organization_name_in_use", "message": "Nome da organização já está em uso."}), 409
+        if Organization.query.filter_by(cnpj=cnpj).first():
+            db.session.rollback()
+            return jsonify({"error": "cnpj_in_use", "message": "CNPJ já cadastrado."}), 409
         if Organization.query.filter_by(slug=slug).first():
             db.session.rollback()
             return jsonify({"error": "organization_slug_in_use", "message": "Slug já está em uso."}), 409
@@ -59,7 +71,7 @@ def register():
             db.session.rollback()
             return jsonify({"error": "email_in_use", "message": "E-mail já está em uso."}), 409
 
-        organization = Organization(nome=org_name, slug=slug, email=email, ativo=True)
+        organization = Organization(nome=org_name, slug=slug, cnpj=cnpj, email=email, telefone=phone, ativo=True)
         db.session.add(organization)
         db.session.flush()
         user = User(

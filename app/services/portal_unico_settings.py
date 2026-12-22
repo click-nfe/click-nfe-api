@@ -337,4 +337,4 @@ class PortalUnicoSettingsService:
 
     @staticmethod
     def _iso(value: datetime | None) -> str | None:
-        return value.isoformat()
+        return value.isoformat() if value is not None else None

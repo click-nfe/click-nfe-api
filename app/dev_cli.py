@@ -7,6 +7,7 @@ import click
 from flask import current_app
 from flask.cli import AppGroup
 
+from .auth import ACCESS_TAGS
 from .extensions import db
 from .models import Organization, User
 
@@ -113,6 +114,7 @@ def seed_admin(
                 nome=admin_name,
                 email=email,
                 role="admin",
+                access_tags=list(ACCESS_TAGS),
                 ativo=True,
             )
             db.session.add(user)
@@ -123,6 +125,7 @@ def seed_admin(
         else:
             user.nome = admin_name
             user.role = "admin"
+            user.access_tags = list(ACCESS_TAGS)
             user.ativo = True
 
         user.set_password(password)

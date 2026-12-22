@@ -51,6 +51,7 @@ def api(tmp_path):
             nome="Administrador A",
             email="admin-a@example.invalid",
             role="admin",
+            access_tags=["admin"],
             ativo=True,
         )
         operator = User(
@@ -65,6 +66,7 @@ def api(tmp_path):
             nome="Administrador B",
             email="admin-b@example.invalid",
             role="admin",
+            access_tags=["admin"],
             ativo=True,
         )
         for user in (admin, operator, other_admin):

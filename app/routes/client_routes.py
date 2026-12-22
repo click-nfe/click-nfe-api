@@ -4,7 +4,7 @@ from marshmallow import ValidationError
 from sqlalchemy import or_
 from sqlalchemy.exc import IntegrityError
 
-from ..auth import ADMIN_ROLE, auth_required
+from ..auth import auth_required, has_admin_tag
 from ..extensions import db
 from ..integrations.brasil_api import (
     BrasilApiCnpjClient,
@@ -196,7 +196,7 @@ def put_simplified_issuance(client_id: str):
         config = normalize_config(json_payload())
     except ValueError as exc:
         return jsonify({"error": "invalid_simplified_issuance", "message": str(exc)}), 400
-    if g.current_user.role != ADMIN_ROLE and any(
+    if not has_admin_tag(g.current_user) and any(
         item["tax_configuration"].get("icms_tax_treatment_confirmed") is True
         for item in config["items"]
     ):
@@ -227,7 +227,7 @@ def start_simplified_issuance(client_id: str):
         config = normalize_config(data["config"]) if data.get("config") is not None else template.config if template else client.simplified_issuance_config
     except ValueError as exc:
         return jsonify({"error": "invalid_simplified_issuance", "message": str(exc)}), 400
-    if data.get("config") is not None and g.current_user.role != ADMIN_ROLE:
+    if data.get("config") is not None and not has_admin_tag(g.current_user):
         confirmed = {(item.get("reference"), item.get("ncm")): item.get("tax_configuration") for item in ((template.config if template else {}).get("items") or []) if item.get("tax_configuration", {}).get("icms_tax_treatment_confirmed") is True}
         if any(item["tax_configuration"].get("icms_tax_treatment_confirmed") is True and item["tax_configuration"] != confirmed.get((item["reference"], item["ncm"])) for item in config["items"]):
             return jsonify({"error": "forbidden", "message": "A confirmação do tratamento fiscal exige um administrador."}), 403
@@ -276,7 +276,7 @@ def create_simplified_template(client_id):
         config = normalize_config(data.get("config"))
     except (ValueError, AttributeError) as exc:
         return jsonify({"error": "invalid_simplified_issuance", "message": str(exc)}), 400
-    if g.current_user.role != ADMIN_ROLE and any(item["tax_configuration"].get("icms_tax_treatment_confirmed") is True for item in config["items"]):
+    if not has_admin_tag(g.current_user) and any(item["tax_configuration"].get("icms_tax_treatment_confirmed") is True for item in config["items"]):
         return jsonify({"error": "forbidden", "message": "A confirmação do tratamento fiscal exige um administrador."}), 403
     template = SimplifiedIssuanceTemplate(organization_id=client.organization_id, client_id=client.id, name=name.strip(), description=description.strip(), config=config)
     db.session.add(template)
@@ -305,7 +305,7 @@ def update_simplified_template(client_id, template_id):
         config = normalize_config(data.get("config"))
     except (ValueError, AttributeError) as exc:
         return jsonify({"error": "invalid_simplified_issuance", "message": str(exc)}), 400
-    if g.current_user.role != ADMIN_ROLE and any(item["tax_configuration"].get("icms_tax_treatment_confirmed") is True for item in config["items"]):
+    if not has_admin_tag(g.current_user) and any(item["tax_configuration"].get("icms_tax_treatment_confirmed") is True for item in config["items"]):
         return jsonify({"error": "forbidden", "message": "A confirmação do tratamento fiscal exige um administrador."}), 403
     template.name, template.description, template.config = name.strip(), description.strip(), config
     template.updated_at = datetime.utcnow()

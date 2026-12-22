@@ -49,6 +49,7 @@ def tax_rule_api():
             nome="Administrador Teste A",
             email="admin-a@example.invalid",
             role="admin",
+            access_tags=["admin"],
             ativo=True,
         )
         admin_a.set_password("test-password")
