@@ -4,7 +4,8 @@ from uuid import uuid4
 from flask import Blueprint, Response, current_app, g, jsonify
 from marshmallow import ValidationError
 
-from ..auth import admin_required, auth_required
+from ..auth import admin_required, auth_required, has_admin_tag
+from ..services.nfe_renumber import replace_number
 from ..extensions import db
 from ..models.import_process import NfeDraftItem, NfeXmlVersion
 from ..schemas.import_process import (
@@ -364,7 +365,12 @@ def delete_nfe_draft(draft_id: str):
 def assign_draft_number(draft_id: str):
     data = json_payload()
     try:
-        draft = _service().assign_draft_number(uuid_or_404(draft_id), data.get("series"), data.get("number"))
+        if "replace" in data:
+            if not has_admin_tag(g.current_user):
+                return jsonify({"message": "Apenas Admin pode substituir uma reserva."}), 403
+            draft = replace_number(_service(), uuid_or_404(draft_id), data)
+        else:
+            draft = _service().assign_draft_number(uuid_or_404(draft_id), data.get("series"), data.get("number"))
         db.session.commit()
         return jsonify({"draft_id": str(draft.id), "series": draft.series, "number": draft.number})
     except ValueError as exc:

@@ -2060,6 +2060,8 @@ def test_document_plan_groups_exporters_and_reconciles_shared_costs(api, monkeyp
     assert completed_workflow.status_code == 200
     assert completed_workflow.get_json()["next_action"] == "completed"
 
+    _check_renumbering(client, headers, xml_documents, generate_batch)
+
     legacy_draft = client.post(
         f"/import-processes/{process_id}/nfe-draft/from-duimp",
         headers=headers,
@@ -2348,3 +2350,82 @@ def test_exact_number_is_bound_to_one_draft_and_fiscal_series(api):
     assert reserve(second, 10, "1").get_json()["number"] == 10
     rows = client.get(f"/clients/{importer_id}/nfe-number-sequences", headers=headers).get_json()
     assert [(s["series"],s["last_reserved_number"]) for s in rows] == [("1",10)]
+
+
+def _check_renumbering(client, headers, xml_documents, generate_batch):
+    from app.models import NfeXmlVersion
+    # Substituir uma filha não pode apagar o histórico nem renumerar a irmã.
+    original, sibling = [doc["draft"] for doc in xml_documents]
+    url = f"/nfe-drafts/{original['id']}/number"
+    change = {"series": "3", "number": 1, "confirmed": True,
+              "replace": {key: original[key] for key in ("number", "series", "updated_at")}}
+    assert client.put(url, headers=headers, json={**change, "confirmed": False}).status_code == 400
+    assert client.put(url, headers=headers, json={**change, "series": "001"}).status_code == 400
+    changed = client.put(url, headers=headers, json=change)
+    assert changed.status_code == 200, changed.get_json()
+    new_id = changed.get_json()["draft_id"]
+    assert client.put(url, headers=headers, json=change).status_code == 400
+    with client.application.app_context():
+        archived = db.session.get(NfeDraft, UUID(original["id"]))
+        new = db.session.get(NfeDraft, UUID(new_id))
+        assert archived.deletion_mode == "archived" and archived.access_key and archived.xml_versions
+        assert not new.xml_versions and not new.access_key and new.number == 1 and new.series == "3"
+        assert new.fiscal_payload["items"] == archived.fiscal_payload["items"]
+        assert new.fiscal_payload["totals"] == archived.fiscal_payload["totals"]
+        assert new.fiscal_payload["audit_trail"][-1]["previous"]["draft_id"] == original["id"]
+    batch = generate_batch().get_json()
+    assert batch["all_valid"], batch["results"]
+    reloaded = {doc["draft"]["id"]: doc["draft"] for doc in batch["plan"]["documents"]}
+    assert reloaded[new_id]["access_key"][22:34] == "003000000001"
+    assert reloaded[sibling["id"]]["latest_xml"]["id"] == sibling["latest_xml"]["id"]
+
+    # Reproduz uma assinatura sem A1 nem acesso à SEFAZ.
+    def simulate_signature(summary):
+        draft = db.session.get(NfeDraft, UUID(summary["id"]))
+        now = datetime.utcnow()
+        row = NfeIssuance(
+            organization_id=draft.organization_id, importer_id=draft.importer_id,
+            nfe_draft_id=draft.id, import_process_id=draft.import_process_id,
+            model="55", environment="production", status="signed",
+            number=draft.number, series=draft.series, access_key=draft.access_key,
+            created_at=now, updated_at=now, idempotency_key=str(draft.id), request_hash="test",
+        )
+        draft.status = "signed"
+        db.session.add_all([row, NfeXmlVersion(
+            nfe_draft_id=draft.id, version_number=summary["latest_xml"]["version_number"],
+            xml_type="signed", access_key=draft.access_key, xsd_valid=True,
+            generated_at=now, xml_content="<test/>")])
+        db.session.commit()
+        return row
+
+    def replace(summary, number):
+        return client.put(f"/nfe-drafts/{summary['id']}/number", headers=headers, json={
+            "series": "4", "number": number, "confirmed": True,
+            "replace": {key: summary[key] for key in ("number", "series", "updated_at")},
+        })
+
+    first = reloaded[new_id]
+    second = reloaded[sibling["id"]]
+    signed = simulate_signature(first)
+    other = simulate_signature(second)
+    assert generate_batch().status_code == 400
+    for status in ("processing", "submission_pending", "authorized", "denied", "cancelled", "rejected"):
+        other.status = status
+        db.session.commit()
+        assert replace(second, 1).status_code == 400
+    other.status = "signed"
+    db.session.commit()
+    assert replace(first, 1).status_code == 200
+    db.session.refresh(signed)
+    assert signed.status == "failed" and signed.last_error_code == "REPLACED_BEFORE_SUBMISSION"
+    assert generate_batch().get_json()["all_valid"]
+    other.status = "rejected"
+    other.rejection_code = "539"
+    other.nfe_draft.status = "rejected"
+    now = datetime.utcnow()
+    db.session.add(NfeIssuanceAttempt(nfe_issuance_id=other.id, operation="authorization",
+                   attempt_number=1, status="succeeded", started_at=now, finished_at=now, response_code="539"))
+    db.session.commit()
+    assert replace(second, 2).status_code == 200
+    db.session.refresh(other)
+    assert other.status == "rejected" and other.rejection_code == "539"
