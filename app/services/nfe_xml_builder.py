@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 from xml.etree import ElementTree as ET
 
+from app.services.import_tax_calculator import ImportTaxCalculator
 from app.services.nfe_icms import validate_regime
 from app.services.nfe_xml_text import product_text, xml_text
 from app.services.nfe_technical_contact import fields as technical_fields
@@ -45,10 +46,18 @@ class NfeXmlBuilder:
         self._build_issuer(inf_nfe, payload.get("issuer") or {})
         self._build_recipient(inf_nfe, payload.get("recipient") or {})
         items = payload.get("items") or []
-        for item in items:
-            self._build_item(inf_nfe, payload, item)
         has_rtc_items = any((item.get("tax_payload") or {}).get("ibs_cbs") for item in items)
-        self._build_totals(inf_nfe, payload.get("totals") or {}, has_rtc_items=has_rtc_items)
+        calculator = ImportTaxCalculator()
+        rtc_total = Decimal(0)
+        for item in items:
+            det = self._build_item(inf_nfe, payload, item)
+            if has_rtc_items:
+                value = calculator.rtc_item_value(item)
+                self._text(det, "vItem", self._money(value))
+                rtc_total += value
+        # A draft can predate the current valuation rule. Never reuse cached RTC totals.
+        totals = {**(payload.get("totals") or {}), "rtc_invoice_value": rtc_total}
+        self._build_totals(inf_nfe, totals, has_rtc_items=has_rtc_items)
         self._build_transport(inf_nfe, payload.get("transport") or {})
         self._build_payment(inf_nfe, payload.get("payment") or {}, payload.get("totals") or {})
         self._build_additional_info(inf_nfe, payload.get("additional_info") or {})
@@ -156,7 +165,7 @@ class NfeXmlBuilder:
         if not foreign:
             self._optional(parent, "fone", address.get("phone"))
 
-    def _build_item(self, parent: ET.Element, payload: dict[str, Any], item: dict[str, Any]) -> None:
+    def _build_item(self, parent: ET.Element, payload: dict[str, Any], item: dict[str, Any]) -> ET.Element:
         description, extra = product_text(
             item.get("description"), item.get("additional_info"),
             legacy=not (item.get("import_payload") or {}).get("separate_product_text"),
@@ -188,8 +197,7 @@ class NfeXmlBuilder:
             det, item.get("tax_payload") or {}, crt=(payload.get("issuer") or {}).get("tax_regime")
         )
         self._optional(det, "infAdProd", extra)
-        if (item.get("tax_payload") or {}).get("ibs_cbs"):
-            self._text(det, "vItem", (item.get("tax_payload") or {}).get("rtc_invoice_value") or self._rtc_item_value(item))
+        return det
 
     def _build_import_declaration(self, parent: ET.Element, duimp: dict[str, Any], data: dict[str, Any]) -> None:
         di = ET.SubElement(parent, self._tag("DI"))
@@ -551,19 +559,6 @@ class NfeXmlBuilder:
         additional = ET.SubElement(parent, self._tag("infAdic"))
         self._optional(additional, "infAdFisco", data.get("fiscal"))
         self._optional(additional, "infCpl", data.get("complementary"))
-
-    def _rtc_item_value(self, item: dict[str, Any]) -> str:
-        taxes = item.get("tax_payload") or {}
-        value = (
-            self._decimal(item.get("product_value"))
-            + self._decimal(item.get("freight_value"))
-            + self._decimal(item.get("insurance_value"))
-            + self._decimal(item.get("other_value"))
-            + self._decimal((taxes.get("ii") or {}).get("value"))
-            + self._decimal((taxes.get("ipi") or {}).get("value"))
-            - self._decimal(item.get("discount_value"))
-        )
-        return self._money(value)
 
     def _optional_money(self, parent: ET.Element, tag: str, value: Any) -> None:
         if self._decimal(value) != 0:

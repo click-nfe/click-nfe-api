@@ -1,5 +1,6 @@
 """A4 DANFE for both the authorized XML and its non-fiscal previews (NT 2026.010)."""
 
+import re
 from decimal import Decimal, InvalidOperation
 
 from brazilfiscalreport.danfe import Danfe
@@ -50,6 +51,18 @@ def _rate(group, tag):
     return _text(group, tag)
 
 
+def _product_label(code, description):
+    """Suppress only the extra PDF prefix; keep xProd and infAdProd intact."""
+    code = (code or "").strip()
+    description = (description or "").strip()
+    if not code or re.search(
+        rf"(?:^|\s+[-–—]\s+|\b[Rr]ef(?:erência)?[.:]?\s+){re.escape(code)}(?=\s|$|[,;:])",
+        description,
+    ):
+        return description
+    return f"{code} - {description}"
+
+
 def _product_row(product, detail):
     taxes = detail.find("imposto", NS)
 
@@ -75,7 +88,7 @@ def _product_row(product, detail):
     csosn = tax("ICMS/*/CSOSN")
     code = (tax("ICMS/*/orig") + csosn) if csosn else product.cst
     return (
-        f"{product.code} - {product.description}\n{' '.join(codes)}".rstrip(),
+        f"{_product_label(product.code, product.description)}\n{' '.join(codes)}".rstrip(),
         f"{code}\n{product.cfop}", f"{product.qty}\n{product.unid}", product.unit_price,
         product.total_price, _lines(bases), _lines(rates, rate=True), _lines(values),
     )

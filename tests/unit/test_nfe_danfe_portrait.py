@@ -105,3 +105,16 @@ def test_long_item_moves_past_first_page_footer_and_preserves_its_continuation()
     assert "L00" in pages[1] and "L99" in pages[-1]
     assert text.count("CBS 2.941,48") == 1
     assert all("SEM VALOR FISCAL" in p for p in pages)
+
+
+@pytest.mark.parametrize("mode", ["authorized", "numbered", "unnumbered"])
+def test_danfe_prints_explicit_reference_once_and_keeps_distinct_codes(mode):
+    xml = (sample(items=2)
+           .replace("<cProd>1</cProd>", "<cProd>AZ-321</cProd>")
+           .replace("Produto 1", "Copo - AZ-321 Inox 650 ml")
+           .replace("<cProd>2</cProd>", "<cProd>AZ-322</cProd>")
+           .replace("Produto 2", "Copo - AZ-322B Azul"))
+    text = " ".join(" ".join(render(xml, mode)).split())
+    assert text.count("AZ-321") == 1
+    assert "Inox 650 ml" in text
+    assert "AZ-322 - Copo - AZ-322B Azul" in text

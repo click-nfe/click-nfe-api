@@ -367,6 +367,11 @@ class CreateNfeDraftFromDuimpSchema(Schema):
 
 
 class CreateNfeDocumentPlanSchema(Schema):
+    international_totals = fields.Dict(
+        keys=fields.String(validate=validate.OneOf(("freight", "insurance"))),
+        values=fields.String(validate=validate.Regexp(r"^[0-9]{1,13}(?:\.[0-9]{1,2})?\Z")),
+        load_default=dict,
+    )
     duimp_snapshot_id = fields.UUID(load_default=None, allow_none=True)
     additional_costs = fields.Dict(load_default=dict)
     include_international_costs_in_product = fields.Boolean(load_default=True)

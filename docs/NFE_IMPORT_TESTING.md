@@ -229,6 +229,21 @@ Os rateios fecham exatamente no total informado usando distribuição do resídu
 pelas maiores frações de centavo. O ICMS é calculado "por dentro". Os valores
 de II, IPI, PIS e COFINS dos itens vêm da DUIMP e não são recalculados.
 
+No plano, `international_totals` aceita os totais opcionais `freight` e `insurance`
+em reais (strings, até duas casas decimais). Não são despesas adicionais. Na
+ausência de um total, soma-se a precisão de origem antes de arredondar. A
+conciliação ajusta no máximo um centavo por parcela positiva, antes da divisão
+por exportador. A base aduaneira de origem continua disponível para o rateio
+das despesas; `totals.cif_value` mostra o CIF distribuído. Para revisar uma
+prévia ainda sem numeração, recalcule o plano, gere novos rascunhos e reconfira
+edições manuais, `infCpl` e ICMS com a guia. O ajuste não força o valor da guia.
+
+Para entradas CFOP 3xxx em 2026 com IBS/CBS, a Click compõe `vItem` com os
+componentes do valor de entrada, incluindo ICMS próprio, PIS e COFINS. O XML
+soma os valores de `vItem` em `vNFTot`, sem acrescentar novamente frete e seguro
+já incluídos em `vProd`. A ordem numérica preserva a identificação original em
+`nSeqAdic`; a supressão do prefixo repetido na DANFE não altera `xProd`.
+
 O payload fiscal inclui `reconciliation`. O status `balanced` confirma que os
 totais oficiais disponíveis na DUIMP e todos os custos informados fecharam; o
 status `requires_review` bloqueia a geração da chave e do XML até a divergência
