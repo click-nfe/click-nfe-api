@@ -133,7 +133,8 @@ def test_builds_unsigned_import_nfe_with_foreign_recipient_and_duimp():
     assert root.findtext(".//nfe:DI/nfe:nDI", namespaces=NS) == "26BR00000000001"
     assert root.findtext(".//nfe:ICMS90/nfe:vICMS", namespaces=NS) == "1162.38"
     assert root.findtext(".//nfe:IBSCBS/nfe:cClassTrib", namespaces=NS) == "000001"
-    assert root.findtext(".//nfe:total/nfe:vNFTot", namespaces=NS) == "7465.19"
+    assert root.findtext(".//nfe:det/nfe:vItem", namespaces=NS) == "9686.49"
+    assert root.findtext(".//nfe:total/nfe:vNFTot", namespaces=NS) == "9686.49"
     assert root.find(".//{http://www.w3.org/2000/09/xmldsig#}Signature") is None
 
 

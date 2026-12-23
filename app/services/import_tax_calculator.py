@@ -675,6 +675,25 @@ class ImportTaxCalculator:
 
         return calculated_items, self.calculate_totals(calculated_items)
 
+    def rtc_item_value(self, item: dict[str, Any]) -> Decimal:
+        """Match the import entry valuation used for vNF, including embedded CIF only once."""
+        taxes = item.get("tax_payload") or {}
+        value = (
+            self._money(item.get("product_value"))
+            + self._money(item.get("freight_value"))
+            + self._money(item.get("insurance_value"))
+            + self._money(item.get("other_value"))
+            + self._money((taxes.get("ii") or {}).get("value"))
+            + self._money((taxes.get("ipi") or {}).get("value"))
+            + self._money((taxes.get("icms") or {}).get("st_value"))
+            - self._money(item.get("discount_value"))
+        )
+        # CFOP 3xxx: entrada do exterior. Na transição de 2026 não somar IBS/CBS.
+        if str(item.get("cfop") or "").startswith("3"):
+            for tax in ("pis", "cofins", "icms"):
+                value += self._money((taxes.get(tax) or {}).get("value"))
+        return value
+
     def calculate_totals(self, items: list[dict[str, Any]]) -> dict[str, str]:
         fields = {
             "products_value": Decimal("0"),
@@ -770,18 +789,8 @@ class ImportTaxCalculator:
             + fields["icms_st_value"]
             - fields["discount_value"]
         )
-        rtc_invoice_value = (
-            fields["products_value"]
-            + fields["freight_value"]
-            + fields["insurance_value"]
-            + fields["other_value"]
-            + fields["ii_value"]
-            + fields["ipi_value"]
-            + fields["icms_st_value"]
-            - fields["discount_value"]
-        )
         fields["invoice_value"] = invoice_value
-        fields["rtc_invoice_value"] = rtc_invoice_value
+        fields["rtc_invoice_value"] = sum((self.rtc_item_value(item) for item in items), Decimal(0))
         return {key: self._format_money(value) for key, value in fields.items()}
 
     def allocate(self, total: Decimal, weights: list[Decimal]) -> list[Decimal]:

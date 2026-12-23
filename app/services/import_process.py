@@ -6,7 +6,7 @@ import re
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import date, datetime
-from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from typing import Any
 from uuid import UUID, uuid4
 from zoneinfo import ZoneInfo
@@ -60,6 +60,7 @@ from app.services.fiscal_certificate import (
 )
 from app.services.fiscal_certificate_registry import FiscalCertificateRegistry
 from app.services.fiscal_reference import FiscalReferenceService
+from app.services.import_allocation import INTERNATIONAL, item_order, prepare_import_items
 from app.services.import_tax_calculator import ImportTaxCalculator
 from app.services.nfe_issuance_state import NfeIdempotency
 from app.services import exporter_context
@@ -2675,7 +2676,7 @@ class ImportNfeService:
         purpose_counts: dict[str, int] = {}
         latest_updated_at = None
 
-        for source in normalized.get("items") or []:
+        for source in sorted(normalized.get("items") or [], key=lambda row: item_order(row.get("number"))):
             number = str(source.get("number") or "")
             row = by_number.get(number)
             purpose = row.import_purpose if row else None
@@ -3002,7 +3003,8 @@ class ImportNfeService:
                 "todos os itens antes de gerar o planejamento documental."
             )
         classifications = self._item_classification_map(process, snapshot)
-        source_items = list(normalized.get("items") or [])
+        international_totals = payload.get("international_totals") or {}
+        source_items = prepare_import_items(normalized.get("items") or [], international_totals)
         if not source_items:
             raise ValueError("A DUIMP não possui itens para planejar.")
 
@@ -3044,7 +3046,7 @@ class ImportNfeService:
         ):
             raise ValueError("O peso líquido positivo é obrigatório para ratear AFRMM e TUM.")
         allocations = {
-            name: self._allocate_shared_cost_to_items(
+            name: self.tax_calculator.allocate(
                 self._decimal(value),
                 net_weights if name in {"afrmm", "tum"} else weights,
             )
@@ -3225,6 +3227,19 @@ class ImportNfeService:
                 }
             )
         plan.totals = {
+            "cif_value": self._money_text(sum(
+                (self._decimal(item.get(field)) for item in source_items
+                 for field in ("product_value", "freight_value", "insurance_value")),
+                Decimal(0),
+            )),
+            "international_totals": international_totals,
+            "international_allocated": {
+                name: self._money_text(sum(
+                    (self._decimal(item.get(name + "_value")) for item in source_items), Decimal(0)
+                ))
+                for name in INTERNATIONAL
+            },
+            "manual_shared_costs": payload.get("additional_costs") or {},
             "documents_count": len(document_rows),
             "items_count": len(source_items),
             "customs_value": self._money_text(total_customs_value),
@@ -3241,40 +3256,6 @@ class ImportNfeService:
         process.updated_at = now
         db.session.flush()
         return self._serialize_document_plan(plan)
-
-    @staticmethod
-    def _allocate_shared_cost_to_items(
-        total: Decimal,
-        weights: list[Decimal],
-    ) -> list[Decimal]:
-        money = Decimal("0.01")
-        total = total.quantize(money)
-        if not weights:
-            return []
-        if total == 0:
-            return [Decimal("0.00") for _ in weights]
-        weight_total = sum(weights, Decimal("0"))
-        if weight_total <= 0:
-            raise ValueError(
-                "Não é possível ratear custos sem valor aduaneiro positivo."
-            )
-        total_cents = int(total / money)
-        allocations = [
-            int(
-                (Decimal(total_cents) * weight / weight_total).quantize(
-                    Decimal("1"),
-                    rounding=ROUND_DOWN,
-                )
-            )
-            for weight in weights
-        ]
-        remainder = total_cents - sum(allocations)
-        largest_item = max(
-            range(len(weights)),
-            key=lambda index: (weights[index], -index),
-        )
-        allocations[largest_item] += remainder
-        return [Decimal(cents) * money for cents in allocations]
 
     def _document_exporter(
         self,
@@ -3487,7 +3468,7 @@ class ImportNfeService:
                     "customs_value": self._money_text(item.customs_value),
                     "allocated_shared_costs": item.allocated_shared_costs or {},
                 }
-                for item in document.items
+                for item in sorted(document.items, key=lambda row: item_order(row.duimp_item_number))
             ],
         }
 
@@ -5500,7 +5481,7 @@ class ImportNfeService:
         mapped_items = []
         item_classifications = item_classifications or {}
 
-        for index, item in enumerate(duimp.get("items", []), start=1):
+        for index, item in enumerate(prepare_import_items(duimp.get("items", [])), start=1):
             from_portal = (duimp.get("raw") or {}).get("provider") == "portal_unico"
             portal_product_code = str(item.get("catalog_product_id") or "").strip() if from_portal else ""
             if len(portal_product_code) > 60:

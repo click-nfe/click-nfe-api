@@ -1831,6 +1831,14 @@ def test_document_plan_groups_exporters_and_reconciles_shared_costs(api, monkeyp
     assert classification.status_code == 200, classification.get_json()
     assert classification.get_json()["ready_for_draft"] is True
 
+    excessive = client.post(
+        f"/import-processes/{process_id}/nfe-document-plan",
+        headers=headers,
+        json={"duimp_snapshot_id": snapshot_id, "international_totals": {"freight": "29.90"}},
+    )
+    assert excessive.status_code == 400
+    assert "centavo" in excessive.get_json()["message"]
+
     created = client.post(
         f"/import-processes/{process_id}/nfe-document-plan",
         headers=headers,
@@ -1849,6 +1857,10 @@ def test_document_plan_groups_exporters_and_reconciles_shared_costs(api, monkeyp
     assert plan["allocation_basis"] == "customs_value"
     assert plan["include_international_costs_in_product"] is True
     assert plan["totals"] == {
+        "cif_value": "535.00",
+        "international_allocated": {"freight": "30.00", "insurance": "5.00"},
+        "international_totals": {},
+        "manual_shared_costs": {"afrmm": "0", "siscomex_fee": "0", "thc": "0", "other": "0.07"},
         "documents_count": 2,
         "items_count": 3,
         "customs_value": "500.00",
@@ -1867,8 +1879,8 @@ def test_document_plan_groups_exporters_and_reconciles_shared_costs(api, monkeyp
         item["duimp_item_number"]: item
         for item in documents["EXP-A"]["items"]
     }
-    assert alpha_items["1"]["allocated_shared_costs"]["other"] == "0.05"
-    assert alpha_items["2"]["allocated_shared_costs"]["other"] == "0.01"
+    assert alpha_items["1"]["allocated_shared_costs"]["other"] == "0.04"
+    assert alpha_items["2"]["allocated_shared_costs"]["other"] == "0.02"
     assert documents["EXP-B"]["items"][0]["allocated_shared_costs"]["other"] == "0.01"
 
     fetched = client.get(
@@ -2081,6 +2093,7 @@ def test_document_plan_groups_exporters_and_reconciles_shared_costs(api, monkeyp
         json={
             "duimp_snapshot_id": snapshot_id,
             "include_international_costs_in_product": False,
+            "international_totals": {"freight": "29.99"},
             "additional_costs": {"other": "0.07"},
         },
     )
@@ -2109,7 +2122,8 @@ def test_document_plan_groups_exporters_and_reconciles_shared_costs(api, monkeyp
             row for row in products if row.findtext("nfe:cProd", namespaces=ns) == "A-REV"
         )
         assert separated_product.findtext("nfe:vProd", namespaces=ns) == "300.00"
-        assert separated_product.findtext("nfe:vFrete", namespaces=ns) == "30.00"
+        assert separated_product.findtext("nfe:vFrete", namespaces=ns) == "29.99"
+        assert sum(row.find("nfe:vFrete", ns) is not None for row in products) == 1
         assert separated_product.findtext("nfe:vSeg", namespaces=ns) == "5.00"
 
 
