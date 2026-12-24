@@ -1,4 +1,5 @@
 """Fiscal data is scoped to the exporter identity of the captured DUIMP items."""
+import re
 from copy import deepcopy
 
 from marshmallow import ValidationError
@@ -8,6 +9,21 @@ ADDRESS = {"street": "logradouro", "number": "numero", "complement": "complement
 LIMITS = {"name": (2, 60), "foreign_id": (0, 20), "country_name": (2, 60),
           "country_code": (4, 4), "country_iso_alpha_2": (2, 2),
           **{key: (2 if key in ("street", "district", "city_name") else 1, 60) for key in ADDRESS}}
+
+
+def foreign_address(address):
+    """Use the NF-e municipality without losing the city in the captured address."""
+    result = {"street": address} if isinstance(address, str) else dict(address or {})
+    city = str(result.get("city_name") or result.get("municipio") or result.get("nomeCidade") or "").strip()
+    complement = str(result.get("complement") or result.get("complemento") or "").strip()
+    if city and city.upper() != "EXTERIOR":
+        # Compare whole words so e.g. Yorktown does not suppress York.
+        pattern = r"(?<!\w)" + r"\s+".join(map(re.escape, city.split())) + r"(?!\w)"
+        if not re.search(pattern, complement, re.IGNORECASE):
+            complement = f"{complement} - {city}" if complement else city
+    result["city_name"] = "EXTERIOR"
+    result["complement"] = complement or None
+    return result
 
 
 def identity(row, code=None):
@@ -121,6 +137,11 @@ def resolve_groups(groups, overrides, country_for):
                 elif path == "foreign_id":
                     supplier["foreign_tax_id"] = value.strip()
             sources[path] = "operator_override"
+        address = supplier["address"]
+        supplier["address"] = foreign_address(address)
+        for field in ("city_name", "complement"):
+            if supplier["address"][field] != address.get(field):
+                sources[f"address.{field}"] = "nfe_foreign_address"
         problems = {}
         for field in LIMITS:
             path = f"address.{field}" if field in ADDRESS else field

@@ -64,6 +64,15 @@ def test_new_catalog_resolves_27_states_and_retains_production_rows(tmp_path):
                 assert urlsplit(hom.endpoint(state, op)).hostname != urlsplit(prod.endpoint(state, "protocol")).hostname
         assert hom.endpoint("41", "authorization") == "https://homologacao.nfe.sefa.pr.gov.br/nfe/NFeAutorizacao4"
         from app.services.nfe_sefaz import status_client
+        for env, client, host in [
+            ("homologacao", hom, "hnfe.fazenda.mg.gov.br"),
+            ("producao", prod, "nfe.fazenda.mg.gov.br"),
+        ]:
+            base = f"https://{host}/nfe2/services/"
+            assert status_client(opts, "31", env).endpoint("31", "status") == base + "NFeStatusServico4"
+            assert client.endpoint("31", "authorization") == base + "NFeAutorizacao4"
+            assert client.endpoint("31", "receipt") == base + "NFeRetAutorizacao4"
+            assert client.endpoint("31", "protocol") == base + "NFeConsultaProtocolo4"
         for env, prefix in [("homologacao", "homologacao."), ("producao", "")]:
             assert status_client(opts, "41", env).endpoint("41", "status") == (
                 f"https://{prefix}nfe.sefa.pr.gov.br/nfe/NFeStatusServico4"
