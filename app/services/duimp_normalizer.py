@@ -490,8 +490,7 @@ class DuimpNormalizer:
         if not isinstance(country, dict):
             country = {}
         address = payload.get("endereco") or {}
-        if not isinstance(address, dict):
-            address = {}
+        address = dict(address) if isinstance(address, dict) else {}
         if payload.get("logradouro"):
             address["logradouro"] = payload["logradouro"]
         if payload.get("nomeCidade"):

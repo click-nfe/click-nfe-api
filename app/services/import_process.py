@@ -4169,6 +4169,7 @@ class ImportNfeService:
                     recipient_update,
                 )
         recipient = fiscal_payload.setdefault("recipient", {})
+        recipient["address"] = exporter_context.foreign_address(recipient.get("address"))
         if fiscal_payload.get("document", {}).get("foreign_id_mode") == "zero_placeholder":
             recipient.setdefault("foreign_id_from_source", recipient.get("foreign_id"))
             recipient["foreign_id"] = "00.000.000/0000-00"
@@ -5432,10 +5433,10 @@ class ImportNfeService:
         override: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         supplier = dict(duimp.get("foreign_supplier") or {})
-        supplier.update(override or {})
-        address = supplier.get("address") or {}
-        if isinstance(address, str):
-            address = {"street": address}
+        if isinstance(supplier.get("address"), str):
+            supplier["address"] = {"street": supplier["address"]}
+        supplier = self._merge_defaults(supplier, override)
+        address = exporter_context.foreign_address(supplier.get("address"))
 
         country = supplier.get("country") or {}
         return {
@@ -5449,15 +5450,12 @@ class ImportNfeService:
                 or address.get("logradouro")
                 or "EXTERIOR",
                 "number": address.get("number") or address.get("numero") or "0",
-                "complement": address.get("complement")
-                or address.get("complemento"),
+                "complement": address["complement"],
                 "district": address.get("district")
                 or address.get("bairro")
                 or "EXTERIOR",
                 "city_code": "9999999",
-                "city_name": address.get("city_name")
-                or address.get("municipio")
-                or "EXTERIOR",
+                "city_name": address["city_name"],
                 "state": "EX",
                 "zip_code": None,
                 "country_code": supplier.get("country_code")
@@ -6151,7 +6149,10 @@ class ImportNfeService:
                     "message": "Nome do fornecedor estrangeiro é obrigatório.",
                 }
             )
-        address = party.get("address") or {}
+        address = exporter_context.foreign_address(party.get("address"))
+        issue = exporter_context.problem("complement", address["complement"])
+        if issue:
+            errors.append({"field": "recipient.address.complement", "message": f"Complemento do exportador: {issue}"})
         for field, message in {
             "street": "Endereço do fornecedor estrangeiro é obrigatório.",
             "number": "Número do endereço estrangeiro é obrigatório.",

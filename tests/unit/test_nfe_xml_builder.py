@@ -2,7 +2,7 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
-from app.services.nfe_xml_builder import NfeXmlBuilder
+from app.services.nfe_xml_builder import NfeXmlBuilder, NfeXmlBuildError
 from app.services.nfe_xsd_validator import NfeXsdValidator
 
 
@@ -534,3 +534,30 @@ def test_maritime_afrmm_tag_is_present_even_when_zero_and_excludes_tum():
     root = ET.fromstring(xml)
     assert root.findtext(".//nfe:DI/nfe:vAFRMM", namespaces=NS) == "0.00"
     assert NfeXsdValidator().validate(xml, allow_unsigned=True).is_valid is True
+
+
+@pytest.mark.parametrize(("extra", "expected"), [
+    (None, "Hong Kong"),
+    ("Torre B", "Torre B - Hong Kong"),
+    ("Torre B, HONG KONG", "Torre B, HONG KONG"),
+])
+def test_foreign_city_on_legacy_drafts_and_numbered_xml(extra, expected):
+    data = payload()
+    address = data["recipient"]["address"]
+    address.update(city_name="Hong Kong", complement=extra)
+    builder = NfeXmlBuilder()
+    for xml in (builder.build_unnumbered(data),
+                builder.build(data, access_key="41260700000000000191550010000144221763362375")):
+        root = ET.fromstring(xml)
+        assert root.findtext(".//nfe:enderEmit/nfe:xMun", namespaces=NS) == "Curitiba"
+        dest = root.find(".//nfe:enderDest", NS)
+        assert [dest.findtext(f"nfe:{tag}", namespaces=NS) for tag in ("xMun", "xCpl", "UF", "cMun")] == [
+            "EXTERIOR", expected, "EX", "9999999"]
+    assert address["city_name"] == "Hong Kong" and address["complement"] == extra
+
+
+def test_foreign_address_overflow_requires_review():
+    data = payload()
+    data["recipient"]["address"].update(city_name="Hong Kong", complement="A" * 49)
+    with pytest.raises(NfeXmlBuildError, match="Complemento.*61.*60"):
+        NfeXmlBuilder().build_unnumbered(data)

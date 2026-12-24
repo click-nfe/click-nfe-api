@@ -1531,7 +1531,8 @@ def test_api_uses_client_tax_rule_and_persisted_nfe_context(api, crt):
     )
     assert updated_recipient["address"]["country_code"] == "1600"
     assert updated_recipient["address"]["country_name"] == "CHINA"
-    assert updated_recipient["address"]["city_name"] == "SHANGHAI"
+    assert updated_recipient["address"]["city_name"] == "EXTERIOR"
+    assert updated_recipient["address"]["complement"].endswith("SHANGHAI")
     updated_transport = updated["draft"]["fiscal_payload"]["transport"]
     assert updated_transport["carrier"]["name"] == "Transportadora Teste"
     assert updated_transport["volume"] == {

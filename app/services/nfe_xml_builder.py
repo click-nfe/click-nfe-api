@@ -6,6 +6,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 from xml.etree import ElementTree as ET
 
+from app.services import exporter_context
 from app.services.import_tax_calculator import ImportTaxCalculator
 from app.services.nfe_icms import validate_regime
 from app.services.nfe_xml_text import product_text, xml_text
@@ -141,7 +142,10 @@ class NfeXmlBuilder:
         self._text(emit, "CRT", issuer.get("tax_regime"))
 
     def _build_recipient(self, parent: ET.Element, recipient: dict[str, Any]) -> None:
-        address = recipient.get("address") or {}
+        address = exporter_context.foreign_address(recipient.get("address"))
+        issue = exporter_context.problem("complement", address["complement"])
+        if issue:
+            raise NfeXmlBuildError(f"Complemento do exportador: {issue}")
         dest = ET.SubElement(parent, self._tag("dest"))
         foreign_id = recipient.get("foreign_id")
         self._text(dest, "idEstrangeiro", foreign_id if foreign_id is not None else "")
