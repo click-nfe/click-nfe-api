@@ -561,3 +561,26 @@ def test_foreign_address_overflow_requires_review():
     data["recipient"]["address"].update(city_name="Hong Kong", complement="A" * 49)
     with pytest.raises(NfeXmlBuildError, match="Complemento.*61.*60"):
         NfeXmlBuilder().build_unnumbered(data)
+
+
+def test_icms51_pr_partial_deferral_and_product_code_validate_against_xsd():
+    from app.services.import_tax_calculator import ImportTaxCalculator
+
+    data = payload()
+    items, totals = ImportTaxCalculator().calculate(
+        data["items"], configuration={
+            "icms_pr_art459": True, "icms_benefit_code": "PR830131", "icms_cst": "51",
+            "icms_rate": "19.50", "icms_origin": "1", "cfop": "3102",
+        },
+    )
+    data["items"] = items
+    data["totals"].update(totals)
+    xml = NfeXmlBuilder().build(data, access_key="41260700000000000191550010000144221763362375")
+    root = ET.fromstring(xml)
+    assert root.findtext(".//nfe:prod/nfe:cBenef", namespaces=NS) == "PR830131"
+    group = root.find(".//nfe:ICMS51", NS)
+    for tag, field in (("vBC", "base"), ("pICMS", "rate"), ("vICMSOp", "operation_value"),
+                       ("pDif", "deferment_rate"), ("vICMSDif", "deferred_value"), ("vICMS", "value")):
+        assert group.findtext("nfe:" + tag, namespaces=NS) == items[0]["tax_payload"]["icms"][field]
+    assert group.find("nfe:cBenefRBC", NS) is None
+    assert NfeXsdValidator().validate(xml, allow_unsigned=True).is_valid

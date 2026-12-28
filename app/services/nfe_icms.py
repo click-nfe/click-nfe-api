@@ -1,4 +1,5 @@
 """Regras de consistência entre CRT do emitente e o grupo de ICMS por item."""
+import re
 from decimal import Decimal, InvalidOperation
 
 SN_NO_OWN = frozenset({"102", "103", "300", "400"})
@@ -17,6 +18,44 @@ def validate_regime(crt, cst, csosn):
             )
     elif csosn not in (None, ""):
         raise ValueError("Esta opção de CSOSN exige o regime Simples Nacional (CRT 1).")
+
+
+PR_ART459 = "PR830131"
+
+
+def validate_benefit(config, *, uf=None):
+    code = config.get("icms_benefit_code")
+    if code not in (None, "", "SEM CBENEF"):
+        if not isinstance(code, str) or not re.fullmatch(r"[A-Z]{2}[0-9A-Z]{6}(?:[0-9A-Z]{2})?", code):
+            raise ValueError("cBenef inválido: informe a UF e o código com 8 ou 10 caracteres.")
+        if uf is not None and code[:2] != uf:
+            raise ValueError("O cBenef deve pertencer à UF do emitente.")
+    active = config.get("icms_pr_art459", False)
+    if not isinstance(active, bool):
+        raise ValueError("icms_pr_art459 deve ser booleano.")
+    if not active:
+        if code == PR_ART459:
+            raise ValueError("Para PR830131 selecione o cálculo do art. 459 do Paraná.")
+        return
+    if (code != PR_ART459 or config.get("icms_cst") != "51" or config.get("icms_csosn")
+            or config.get("cfop") != "3102" or config.get("icms_origin") not in ("1", "6")
+            or str(config.get("icms_base_method") or "3") != "3"):
+        raise ValueError("Art. 459: use PR830131, CST 51, CFOP 3102, origem 1 ou 6 e base por valor da operação.")
+    try:
+        rate = Decimal(str(config.get("icms_rate")))
+    except InvalidOperation as exc:
+        raise ValueError("Informe a alíquota nominal do art. 459.") from exc
+    if not rate.is_finite() or not 6 < rate < 100 or rate != rate.quantize(Decimal("0.0001")):
+        raise ValueError("Art. 459: alíquota nominal acima de 6% e abaixo de 100%, até quatro decimais.")
+    if not isinstance(config.get("icms_tax_treatment_confirmed", False), bool):
+        raise ValueError("A conferência do art. 459 deve ser booleana.")
+    if any(value not in (None, "") for key, value in config.items() if (
+        key.startswith("icms_st_") or key in {
+            "icms_deferment_rate", "icms_base_reduction_rate", "icms_base_benefit_code",
+            "icms_gross_up_rate", "icms_credit_rate",
+        }
+    )):
+        raise ValueError("Art. 459: não combine com diferimento manual, redução, ST ou outro benefício.")
 
 
 def validate_rule_icms(crt, config):
