@@ -30,6 +30,9 @@ class NfeXmlBuilder:
         return self._build(payload, access_key=None)
 
     def _build(self, payload: dict[str, Any], *, access_key: str | None) -> str:
+        preview = payload.get("pr_cst90_preview") is True
+        if preview and access_key is not None:
+            raise NfeXmlBuildError("A simulação do CST 90 não pode gerar uma NF-e numerada.")
         if access_key is not None and (len(str(access_key)) != 44 or not str(access_key).isdigit()):
             raise NfeXmlBuildError("A chave de acesso deve conter 44 dígitos.")
 
@@ -54,6 +57,8 @@ class NfeXmlBuilder:
             det = self._build_item(inf_nfe, payload, item)
             if has_rtc_items:
                 value = calculator.rtc_item_value(item)
+                if preview:
+                    value += Decimal(item["pr_preview_rounding"])
                 self._text(det, "vItem", self._money(value))
                 rtc_total += value
         # A draft can predate the current valuation rule. Never reuse cached RTC totals.
