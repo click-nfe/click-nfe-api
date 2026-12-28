@@ -27,10 +27,11 @@ from .fiscal_certificate import CertificateMaterial, FiscalCertificateError
 NS = "http://www.portalfiscal.inf.br/nfe"
 SOAP = "http://www.w3.org/2003/05/soap-envelope"
 _ICP_BRASIL_HOSTS = {
+    "33": {"nfe.svrs.rs.gov.br", "nfe-homologacao.svrs.rs.gov.br"},
     "35": {"nfe.fazenda.sp.gov.br", "homologacao.nfe.fazenda.sp.gov.br"},
     "41": {"nfe.sefa.pr.gov.br", "homologacao.nfe.sefa.pr.gov.br"},
 }
-# SP and PR use the same ICP-Brasil v10 / AC SOLUTI SSL EV G4 chain.
+# Public ICP-Brasil v10 root and AC SOLUTI SSL EV G4 intermediate. Scope by cUF + host.
 _ICP_BRASIL_CA = Path(__file__).resolve().parents[1] / "resources" / "sefaz" / "sp-icp-brasil.pem"
 
 

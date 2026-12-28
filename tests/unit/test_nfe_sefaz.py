@@ -19,6 +19,8 @@ KEY = "35" + "1" * 42
 
 
 @pytest.mark.parametrize("client_type,state,endpoint", [
+    (SefazClient, "33", "https://nfe.svrs.rs.gov.br/ws/NfeStatusServico/NfeStatusServico4.asmx"),
+    (nfe_sefaz.HomologationClient, "33", "https://nfe-homologacao.svrs.rs.gov.br/ws/NfeStatusServico/NfeStatusServico4.asmx"),
     (SefazClient, "35", "https://nfe.fazenda.sp.gov.br/ws/nfestatusservico4.asmx"),
     (nfe_sefaz.HomologationClient, "35", "https://homologacao.nfe.fazenda.sp.gov.br/ws/nfestatusservico4.asmx"),
     (SefazClient, "41", "https://nfe.sefa.pr.gov.br/nfe/NFeStatusServico4"),
@@ -57,6 +59,13 @@ def test_status_adds_only_verified_public_cas_and_keeps_mtls(client_type, state,
 
 
 @pytest.mark.parametrize("state,endpoint", [
+    ("33", "https://nfe.svrs.rs.gov.br.example.invalid"),
+    ("33", "https://nfe-homologacao.svrs.rs.gov.br:8443"),
+    ("33", "http://nfe.svrs.rs.gov.br"),
+    ("33", "https://nfe.sefa.pr.gov.br"),
+    ("33", "https://nfe.fazenda.sp.gov.br"),
+    ("42", "https://nfe.svrs.rs.gov.br"),
+    ("35", "https://nfe-homologacao.svrs.rs.gov.br"),
     ("42", "https://nfe.fazenda.sp.gov.br"),
     ("35", "https://nfe.fazenda.sp.gov.br.example.invalid"),
     ("35", "https://nfe.fazenda.sp.gov.br:8443"),
@@ -74,6 +83,7 @@ def test_icp_cas_are_not_applied_to_other_destinations(state, endpoint, tmp_path
 
 
 @pytest.mark.parametrize("state,endpoint", [
+    ("33", "https://nfe-homologacao.svrs.rs.gov.br/ws/NfeStatusServico/NfeStatusServico4.asmx"),
     ("35", "https://nfe.fazenda.sp.gov.br/ws/nfestatusservico4.asmx"),
     ("41", "https://nfe.sefa.pr.gov.br/nfe/NFeStatusServico4"),
 ])
