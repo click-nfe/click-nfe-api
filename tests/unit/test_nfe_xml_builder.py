@@ -584,3 +584,90 @@ def test_icms51_pr_partial_deferral_and_product_code_validate_against_xsd():
         assert group.findtext("nfe:" + tag, namespaces=NS) == items[0]["tax_payload"]["icms"][field]
     assert group.find("nfe:cBenefRBC", NS) is None
     assert NfeXsdValidator().validate(xml, allow_unsigned=True).is_valid
+
+
+def _pr_resale_draft():
+    from copy import deepcopy
+    from app.services.import_tax_calculator import ImportTaxCalculator
+
+    data = payload()
+    data["document"].pop("number")
+    data["issuer"]["address"]["state"] = "PR"
+    data["duimp"]["import_modality"] = "direct"
+    source = []
+    for i in range(15):
+        row = deepcopy(data["items"][0])
+        row.update(item_number=i + 1, product_value="94.00", other_value="0", import_purpose="resale")
+        row["tax_payload"] = {"ibs_cbs": row["tax_payload"]["ibs_cbs"]}
+        source.append(row)
+    data["items"], data["totals"] = ImportTaxCalculator().calculate(
+        source, configuration={
+            "icms_cst": "51", "icms_pr_art459": True, "icms_benefit_code": "PR830131",
+            "icms_rate": "19.5", "icms_origin": "1", "cfop": "3102",
+        },
+    )
+    data["additional_info"] = {"pr_art459_text": "Art. 459", "complementary": "Teste. Art. 459"}
+    return data
+
+
+def test_pr_preview_is_isolated_reconciles_cents_and_cannot_be_numbered():
+    from copy import deepcopy
+    from decimal import Decimal
+    from app.services.pr_cst90_preview import simulate_pr_cst90
+
+    original = _pr_resale_draft()
+    saved = deepcopy(original)
+    for target in ("1499.97", "1500.00", "1500.03"):
+        diagnostic = simulate_pr_cst90(original, target)
+        assert not diagnostic["authorization"]["ready"]
+        with pytest.raises(NfeXmlBuildError):
+            NfeXmlBuilder().build(diagnostic, access_key="41260700000000000191550010000144221763362375")
+        root = ET.fromstring(NfeXmlBuilder().build_unnumbered(diagnostic))
+        for tag in ("nNF", "ICMS51", "cBenef", "vICMSDif", "Signature"):
+            assert root.find(".//nfe:" + tag, NS) is None
+        assert "Art. 459" not in root.findtext(".//nfe:infCpl", namespaces=NS)
+        groups = root.findall(".//nfe:ICMS90", NS)
+        assert len(groups) == 15
+        for group in groups:
+            assert group.findtext("nfe:pICMS", namespaces=NS) == "6.0000"
+            assert group.findtext("nfe:vICMS", namespaces=NS) == "6.00"
+        assert sum(Decimal(g.findtext("nfe:vBC", namespaces=NS)) for g in groups) == Decimal(target)
+        assert sum(Decimal(g.text) for g in root.findall(".//nfe:vItem", NS)) == Decimal(target)
+        for path in ("ICMSTot/nfe:vBC", "ICMSTot/nfe:vNF", "vNFTot"):
+            assert root.findtext(".//nfe:total/nfe:" + path, namespaces=NS) == target
+        assert original == saved
+
+
+def test_pr_preview_rejects_incompatible_reference_and_classification():
+    from app.services.pr_cst90_preview import simulate_pr_cst90
+
+    data = _pr_resale_draft()
+    for invalid in ("1499.84", "1499.90", "1500.001", "-1", "NaN", None):
+        with pytest.raises(ValueError):
+            simulate_pr_cst90(data, invalid)
+    for field, incorrect in (("clearance_state", "SC"), ("import_modality", "by_order")):
+        with pytest.raises(ValueError):
+            simulate_pr_cst90({**data, "duimp": {**data["duimp"], field: incorrect}}, "1500")
+    data["items"][0]["tax_payload"]["icms"]["st_value"] = "10.00"
+    with pytest.raises(ValueError):
+        simulate_pr_cst90(data, "1500")
+
+
+def test_cst90_preview_preserves_an_existing_six_percent_classification():
+    from app.services.pr_cst90_preview import simulate_pr_cst90
+
+    data = _pr_resale_draft()
+    for item in data["items"]:
+        item.pop("benefit_code", None)
+        item["tax_payload"]["icms"] = {
+            "cst": "90", "origin": "1", "base_method": "3", "base": "100.00",
+            "rate": "6.0000", "value": "6.00",
+        }
+    data["totals"]["icms_base"] = "1500.00"
+    result = simulate_pr_cst90(data, "1499.97")
+    assert result["totals"]["icms_base"] == "1499.97"
+    assert result["totals"]["icms_value"] == "90.00"
+    assert all(item["tax_payload"]["icms"]["cst"] == "90" for item in result["items"])
+    data["items"][0]["tax_payload"]["icms"]["gross_up_rate"] = "19.5"
+    with pytest.raises(ValueError):
+        simulate_pr_cst90(data, "1499.97")

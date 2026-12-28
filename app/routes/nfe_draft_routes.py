@@ -1,4 +1,6 @@
+from io import BytesIO
 from time import monotonic
+from zipfile import ZIP_DEFLATED, ZipFile
 from uuid import uuid4
 
 from flask import Blueprint, Response, current_app, g, jsonify
@@ -469,6 +471,36 @@ def download_nfe_xml_version(draft_id: str, xml_version_id: str):
         headers={
             "Content-Disposition": f'attachment; filename="{filename}"',
             "X-NFe-Xml-Version": str(xml_version.version_number),
+        },
+    )
+
+
+@nfe_draft_bp.post("/<draft_id>/pr-cst90-preview")
+@auth_required
+def download_pr_cst90_preview(draft_id: str):
+    """Uma cópia em memória alimenta os dois arquivos sem alterar a classificação."""
+    service = _service()
+    draft = service.get_nfe_draft_or_404(uuid_or_404(draft_id))
+    try:
+        data = json_payload()
+        if not isinstance(data, dict) or set(data) != {"base"} or not isinstance(data["base"], str):
+            raise ValueError("Informe somente a base do ICMS do despacho.")
+        xml = service.build_unnumbered_diagnostic_xml(draft, pr_cst90_base=data["base"])
+        pdf = render_unnumbered_danfe_preview(xml)
+    except ValidationError as exc:
+        return validation_error_response(exc)
+    except (ValueError, DanfePreviewError) as exc:
+        return bad_request_response(exc)
+
+    buffer = BytesIO()
+    with ZipFile(buffer, "w", compression=ZIP_DEFLATED) as bundle:
+        bundle.writestr("SIMULACAO-CST90-SEM-NUMERO.xml", xml)
+        bundle.writestr("SIMULACAO-CST90-SEM-NUMERO.pdf", pdf)
+    return Response(
+        buffer.getvalue(), content_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="Simulacao-CST90-{draft.id}.zip"',
+            "Cache-Control": "no-store",
         },
     )
 
