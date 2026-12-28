@@ -4690,9 +4690,7 @@ class ImportNfeService:
         db.session.flush()
         return row
 
-    def build_unnumbered_diagnostic_xml(
-        self, draft: NfeDraft, *, pr_cst90_base: str | None = None,
-    ) -> str:
+    def build_unnumbered_diagnostic_xml(self, draft: NfeDraft) -> str:
         """Read-only working copy; never reserve a number or record an XML version."""
         draft = self.get_nfe_draft_or_404(draft.id)
         self._assert_draft_editable(draft)
@@ -4702,10 +4700,6 @@ class ImportNfeService:
         validation = self.validate_nfe_payload(fiscal_payload)
         if not validation.is_valid:
             raise ValueError("Rascunho fiscal inválido. Corrija os erros antes de baixar o XML de trabalho.")
-        if pr_cst90_base is not None:
-            from .pr_cst90_preview import simulate_pr_cst90
-
-            fiscal_payload = simulate_pr_cst90(fiscal_payload, pr_cst90_base)
         issuer_state = ((fiscal_payload.get("issuer") or {}).get("address") or {}).get("state")
         document = fiscal_payload.setdefault("document", {})
         document["state_code"] = NfeAccessKeyService().get_uf_code(str(issuer_state or "").upper())
