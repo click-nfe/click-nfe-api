@@ -4218,6 +4218,7 @@ class ImportNfeService:
                 rows,
                 fiscal_payload=fiscal_payload,
                 additional_costs=next_costs,
+                planned_document=draft.planned_document,
             )
             if self._json_compatible(previous_additional_costs) != next_costs:
                 fiscal_payload.setdefault("audit_trail", []).append(
@@ -4267,6 +4268,10 @@ class ImportNfeService:
 
     def update_draft_item(self, draft: NfeDraft, item: NfeDraftItem, payload: dict[str, Any]) -> NfeDraftItem:
         self._assert_draft_editable(draft)
+        product_changed = (
+            "product_value" in payload
+            and self._decimal(payload["product_value"]) != self._decimal(item.product_value)
+        )
         if ((item.tax_payload or {}).get("icms") or {}).get("pr_art459"):
             if (
                 any(field in payload and str(payload[field]) != str(getattr(item, field))
@@ -4334,7 +4339,9 @@ class ImportNfeService:
                         item.import_payload = import_data
 
         item.updated_at = datetime.utcnow()
-        self._refresh_draft_payload_from_items(draft, additional_update={})
+        self._refresh_draft_payload_from_items(
+            draft, additional_update={}, recalculate=product_changed and draft.planned_document is not None,
+        )
         validation = self.validate_nfe_payload(draft.fiscal_payload)
         draft.validation_errors = validation.errors or None
         draft.validation_warnings = validation.warnings or None
@@ -6337,6 +6344,7 @@ class ImportNfeService:
 
     def _refresh_draft_payload_from_items(
         self, draft: NfeDraft, *, additional_update: dict[str, Any] | None = None,
+        recalculate: bool = False,
     ) -> None:
         rows = (
             NfeDraftItem.query
@@ -6345,8 +6353,15 @@ class ImportNfeService:
             .all()
         )
         payload = dict(draft.fiscal_payload or {})
-        payload["items"] = [self._item_to_payload(row) for row in rows]
-        payload["totals"] = self.calculate_nfe_totals(payload["items"])
+        if recalculate:
+            # O editor envia os produtos depois de salvar as despesas da nota.
+            self._recalculate_draft_rows(
+                rows, fiscal_payload=payload, additional_costs=payload.get("additional_costs") or {},
+                planned_document=draft.planned_document,
+            )
+        else:
+            payload["items"] = [self._item_to_payload(row) for row in rows]
+            payload["totals"] = self.calculate_nfe_totals(payload["items"])
         # Atualizar só durante a edição, já com o novo rateio. Validação e
         # assinatura não devem reescrever o infCpl já conferido pelo operador.
         if additional_update is not None and (
@@ -6377,12 +6392,52 @@ class ImportNfeService:
         payload["authorization"] = self._authorization_metadata(payload["items"])
         draft.fiscal_payload = payload
 
+    def _draft_cost_allocations(
+        self, items: list[dict[str, Any]], costs: dict[str, Decimal],
+        planned_document: NfePlannedDocument | None,
+    ) -> dict[str, list[Decimal]]:
+        # O plano rateia antes de separar exportadores. Mesmo com os mesmos pesos,
+        # recalcular uma filha isolada pode deslocar centavos entre os itens.
+        planned = []
+        if planned_document is not None:
+            by_number = {str(p.duimp_item_number): p for p in planned_document.items}
+            numbers = [str(item.get("duimp_item_number") or "") for item in items]
+            if (not all(numbers) or len(by_number) != len(planned_document.items)
+                    or len(by_number) != len(numbers) or set(numbers) != set(by_number)):
+                raise ValueError("Os itens do rascunho não correspondem ao plano da NF-e filha.")
+            planned = [by_number[number] for number in numbers]
+            for item, original in zip(items, planned):
+                source = original.raw_source_payload or {}
+                item["net_weight"] = source.get("net_weight") or item.get("net_weight")
+                item["customs_value"] = (
+                    source.get("customs_value") or original.customs_value or item.get("customs_value")
+                )
+
+        customs = [self._decimal(item.get("customs_value") or item.get("product_value")) for item in items]
+        net = [self._decimal(item.get("net_weight")) for item in items]
+        allocations = {}
+        for name, amount in costs.items():
+            if planned:
+                shares = [self._decimal((p.allocated_shared_costs or {}).get(name)) for p in planned]
+                if sum(shares) == amount:
+                    allocations[name] = shares
+                    continue
+            weights = customs
+            if name in {"afrmm", "tum"}:
+                if all(weight > 0 for weight in net):
+                    weights = net
+                elif planned and amount and len(items) > 1:
+                    raise ValueError("O peso líquido positivo é obrigatório para ratear AFRMM e TUM.")
+            allocations[name] = self.tax_calculator.allocate(amount, weights)
+        return allocations
+
     def _recalculate_draft_rows(
         self,
         rows: list[NfeDraftItem],
         *,
         fiscal_payload: dict[str, Any],
         additional_costs: dict[str, Any],
+        planned_document: NfePlannedDocument | None = None,
     ) -> None:
         current_items = {
             str(item.get("item_number")): item
@@ -6418,23 +6473,7 @@ class ImportNfeService:
             )
             for name in ("afrmm", "tum", "siscomex_fee", "thc", "other")
         }
-        customs_weights = [
-            self._decimal(item.get("customs_value") or item.get("product_value"))
-            for item in source_items
-        ]
-        net_weights = [self._decimal(item.get("net_weight")) for item in source_items]
-        afrmm_weights = (
-            net_weights
-            if all(weight > 0 for weight in net_weights)
-            else customs_weights
-        )
-        allocations = {
-            "afrmm": self.tax_calculator.allocate(costs["afrmm"], afrmm_weights),
-            "tum": self.tax_calculator.allocate(costs["tum"], afrmm_weights),
-            "siscomex_fee": self.tax_calculator.allocate(costs["siscomex_fee"], customs_weights),
-            "thc": self.tax_calculator.allocate(costs["thc"], customs_weights),
-            "other": self.tax_calculator.allocate(costs["other"], customs_weights),
-        }
+        allocations = self._draft_cost_allocations(source_items, costs, planned_document)
 
         results = []
         for index, (row, source) in enumerate(zip(rows, source_items)):
