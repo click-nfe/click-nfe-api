@@ -65,7 +65,7 @@ from app.services.import_tax_calculator import ImportTaxCalculator
 from app.services.nfe_issuance_state import NfeIdempotency
 from app.services import exporter_context
 from app.services.nfe_context import NfeContextResolver
-from app.services.nfe_icms import validate_regime, validate_rule_icms
+from app.services.nfe_icms import PR_ART459, validate_benefit, validate_regime, validate_rule_icms
 from app.services.nfe_payment import payment_errors
 from app.services.nfe_xml_builder import NfeXmlBuilder
 from app.services.nfe_xml_text import item_text_errors, product_text
@@ -1767,7 +1767,18 @@ class ImportNfeService:
 
     @staticmethod
     def _validate_import_tax_rule(rule: ClientImportTaxRule) -> None:
-        validate_rule_icms(rule.tax_regime, rule.configuration_json or {})
+        config = rule.configuration_json or {}
+        validate_rule_icms(rule.tax_regime, config)
+        validate_benefit(config, uf=rule.issuer_state)
+        if config.get("icms_pr_art459") and (
+            rule.issuer_state != "PR" or str(rule.tax_regime) != "3"
+            or rule.import_purpose != "resale" or rule.import_modality != "direct"
+            or rule.ncm_scope_type != "exact"
+        ):
+            raise ValueError(
+                "Art. 459: selecione PR, Regime Normal, comercialização, "
+                "importação própria e NCM específico."
+            )
         if (
             rule.effective_from
             and rule.effective_until
@@ -4256,6 +4267,18 @@ class ImportNfeService:
 
     def update_draft_item(self, draft: NfeDraft, item: NfeDraftItem, payload: dict[str, Any]) -> NfeDraftItem:
         self._assert_draft_editable(draft)
+        if ((item.tax_payload or {}).get("icms") or {}).get("pr_art459"):
+            if (
+                any(field in payload and str(payload[field]) != str(getattr(item, field))
+                    for field in ("ncm", "cfop"))
+                or any(field in payload and self._decimal(payload[field]) != self._decimal(getattr(item, field))
+                       for field in ("product_value", "freight_value", "insurance_value",
+                                     "discount_value", "other_value"))
+            ):
+                raise ValueError(
+                    "Art. 459: ajuste despesas na nota ou refaça a classificação "
+                    "para alterar NCM, CFOP ou os valores de origem."
+                )
         changes = payload.get("import_payload") or {}
         if "description" in payload or "additional_info" in changes:
             # Separar o prefixo antigo ANTES de trocar xProd. Texto digitado
@@ -4300,7 +4323,7 @@ class ImportNfeService:
                     current = deepcopy(item.import_payload or {})
                     incoming = deepcopy(payload[field] or {})
                     for managed in ("cost_allocation", "afrmm_value", "international_costs_in_product",
-                                    "additional_info", "separate_product_text"):
+                                    "additional_info", "separate_product_text", "pr_allocation_weights"):
                         incoming.pop(managed, None)
                     item.import_payload = {**current, **incoming}
                 else:
@@ -4336,6 +4359,12 @@ class ImportNfeService:
         previous_cfop = item.cfop
         previous_taxes = deepcopy(item.tax_payload or {})
         previous_icms = deepcopy(previous_taxes.get("icms") or {})
+
+        if previous_icms.get("pr_art459") or (
+            source == "tax_rule" and item.tax_rule
+            and (item.tax_rule.configuration_json or {}).get("icms_pr_art459")
+        ):
+            raise ValueError("Art. 459: revise a regra e reclassifique os itens em conjunto.")
 
         if source != "tax_rule" and (
             previous_icms.get("csosn")
@@ -5299,6 +5328,18 @@ class ImportNfeService:
         legal = str(options.get("legal_text", current.get("legal_text")) or "").strip()
         prior_note = current.get("manual_complementary", current.get("complementary"))
         manual = str(options.get("complementary", prior_note) or "").strip()
+        previous_art = current.get("pr_art459_text")
+        if previous_art and manual.endswith(previous_art):
+            manual = manual[:-len(previous_art)].rstrip()
+        deferred = sum((
+            self._decimal(icms.get("deferred_value"))
+            for item in items
+            if (icms := (item.get("tax_payload") or {}).get("icms") or {}).get("pr_art459")
+        ), Decimal(0))
+        art_text = (
+            f"ICMS parcialmente diferido no valor de R$ {self._format_brl(deferred)}, "
+            "conforme art. 459 do RICMS/PR."
+        ) if deferred else ""
         summary = ""
         if automatic:
             registration_date = self._date_value(duimp.get("registration_date"))
@@ -5349,14 +5390,15 @@ class ImportNfeService:
 
         if legal and (manual == legal or manual.endswith(" " + legal)):
             manual = manual[:-len(legal)].rstrip()
-        complementary = " ".join(part for part in (summary, manual, legal) if part)
+        complementary = " ".join(part for part in (summary, manual, legal, art_text) if part)
         return {
             "fiscal": options.get("fiscal", current.get("fiscal")),
             "automatic_summary": automatic,
             "generated_summary": summary or None,
             "manual_complementary": manual or None,
             "legal_text": legal or None,
-            "legal_text_present": bool(legal),
+            "legal_text_present": bool(legal or art_text),
+            **({"pr_art459_text": art_text} if art_text else {}),
             "complementary": complementary or None,
         }
 
@@ -5689,6 +5731,7 @@ class ImportNfeService:
                 preallocated_costs=[item_costs],
             )
             calculated_items.append(calculated[0])
+        self.tax_calculator.allocate_pr_art459(calculated_items)
         return (
             calculated_items,
             self.tax_calculator.calculate_totals(calculated_items),
@@ -5763,12 +5806,21 @@ class ImportNfeService:
                     "message": "Confirme o CSOSN e o cálculo do ICMS na regra fiscal antes de assinar.",
                 })
                 break
+        if any(
+            (icms := (item.get("tax_payload") or {}).get("icms") or {}).get("pr_art459")
+            and icms.get("tax_treatment_confirmed") is not True for item in items
+        ):
+            blockers.append({
+                "code": "unconfirmed_pr_art459",
+                "field": "tax_configuration.icms_tax_treatment_confirmed",
+                "message": "Confirme o enquadramento, a alíquota nominal e o cBenef do art. 459 na regra e reclassifique os itens.",
+            })
         diagnostic_treatments = {
             str(icms.get("cst") or "").zfill(2)
             for item in items
             if (
                 icms := ((item.get("tax_payload") or {}).get("icms") or {})
-            ).get("diagnostic_only")
+            ).get("diagnostic_only") and not icms.get("pr_art459")
         }
         if "51" in diagnostic_treatments:
             blockers.append(
@@ -5949,6 +6001,21 @@ class ImportNfeService:
             taxes = item.get("tax_payload") or {}
             icms = taxes.get("icms") or {}
             try:
+                issuer = payload.get("issuer") or {}
+                if icms.get("pr_art459") or item.get("benefit_code") == PR_ART459:
+                    snapshot = item.get("tax_rule_snapshot") or {}
+                    if (
+                        not icms.get("pr_art459") or icms.get("cst") != "51"
+                        or item.get("benefit_code") != PR_ART459
+                        or item.get("cfop") != "3102" or item.get("import_purpose") != "resale"
+                        or str(issuer.get("tax_regime")) != "3"
+                        or (issuer.get("address") or {}).get("state") != "PR"
+                        or duimp.get("clearance_state") != "PR"
+                        or duimp.get("import_modality") != "direct"
+                        or str(duimp.get("intermediation_type")) != "1"
+                        or snapshot.get("applied_ncm") != self._digits(item.get("ncm"))
+                    ):
+                        raise ValueError("Confira o enquadramento no art. 459: PR, importação própria para revenda e NCM da regra.")
                 validate_regime(
                     (payload.get("issuer") or {}).get("tax_regime"),
                     icms.get("cst"), icms.get("csosn"),
@@ -6284,6 +6351,7 @@ class ImportNfeService:
         # assinatura não devem reescrever o infCpl já conferido pelo operador.
         if additional_update is not None and (
             additional_update or (payload.get("additional_info") or {}).get("automatic_summary")
+            or (payload.get("additional_info") or {}).get("pr_art459_text")
         ):
             payload["additional_info"] = self._build_import_additional_info(
                 duimp=payload.get("duimp") or {},
@@ -6337,10 +6405,11 @@ class ImportNfeService:
                 base_other.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP),
                 ".2f",
             )
+            weights = (source.get("import_payload") or {}).get("pr_allocation_weights") or {}
             source["customs_value"] = (
-                current.get("customs_value") or source.get("product_value")
+                weights.get("customs_value") or current.get("customs_value") or source.get("product_value")
             )
-            source["net_weight"] = current.get("net_weight") or "0"
+            source["net_weight"] = weights.get("net_weight") or current.get("net_weight") or "0"
             source_items.append(source)
 
         costs = {
@@ -6367,16 +6436,19 @@ class ImportNfeService:
             "other": self.tax_calculator.allocate(costs["other"], customs_weights),
         }
 
+        results = []
         for index, (row, source) in enumerate(zip(rows, source_items)):
             item_costs = {
                 name: values[index] for name, values in allocations.items()
             }
             current_icms = deepcopy((row.tax_payload or {}).get("icms") or {})
-            configuration = (
-                deepcopy(row.tax_rule.configuration_json or {})
-                if row.tax_rule
-                else self._tax_configuration_from_item(row)
-            )
+            snapshot = (row.tax_rule_snapshot or {}).get("configuration_json")
+            live = row.tax_rule.configuration_json if row.tax_rule else None
+            if current_icms.get("benefit_code") or (live or {}).get("icms_benefit_code"):
+                # Uma revisão posterior não pode confirmar um benefício retroativamente.
+                configuration = deepcopy(snapshot or self._tax_configuration_from_item(row))
+            else:
+                configuration = deepcopy(live) if live else self._tax_configuration_from_item(row)
             calculated, _ = self.tax_calculator.calculate(
                 [source],
                 configuration=configuration,
@@ -6403,8 +6475,12 @@ class ImportNfeService:
                 )
                 result.setdefault("tax_payload", {})["icms"] = manual_icms
 
+            results.append(result)
+
+        self.tax_calculator.allocate_pr_art459(results)
+        for row, result in zip(rows, results):
             row.other_value = self._decimal(result.get("other_value"))
-            row.import_payload = result_import
+            row.import_payload = result["import_payload"]
             row.tax_payload = result.get("tax_payload") or {}
             row.updated_at = datetime.utcnow()
 
@@ -6418,7 +6494,10 @@ class ImportNfeService:
         ipi = taxes.get("ipi") or {}
         pis = taxes.get("pis") or {}
         cofins = taxes.get("cofins") or {}
+        if icms.get("pr_art459"):
+            raise ValueError("Regra do art. 459 sem versão vinculada. Reclassifique o item.")
         return {
+            "icms_benefit_code": icms.get("benefit_code"),
             "icms_origin": icms.get("origin") or "1",
             **(
                 {"icms_csosn": icms["csosn"]} if icms.get("csosn")

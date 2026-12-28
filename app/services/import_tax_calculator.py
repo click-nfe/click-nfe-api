@@ -4,7 +4,7 @@ from copy import deepcopy
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 from typing import Any
 
-from .nfe_icms import SN_NO_OWN, validate_rule_icms
+from .nfe_icms import SN_NO_OWN, validate_benefit, validate_rule_icms
 from .portal_item_fiscal import PortalRtcError, portal_rtc_group, without_embedded_additions
 
 
@@ -42,6 +42,11 @@ class ImportTaxCalculator:
         if not items:
             raise ImportTaxCalculationError("Não existem itens para calcular.")
 
+        try:
+            validate_benefit(configuration)
+        except ValueError as exc:
+            raise ImportTaxCalculationError(str(exc)) from exc
+        art459 = configuration.get("icms_pr_art459", False)
         csosn = configuration.get("icms_csosn")
         if "icms_csosn" in configuration:
             try:
@@ -115,7 +120,7 @@ class ImportTaxCalculator:
                     "O percentual de redução da base do ICMS CST 51 deve ser "
                     "maior que zero e menor ou igual a 100."
                 )
-            if not deferment_rate and not has_base_reduction:
+            if not art459 and not deferment_rate and not has_base_reduction:
                 raise ImportTaxCalculationError(
                     "ICMS CST 51 exige percentual de diferimento ou de redução "
                     "da base de cálculo."
@@ -295,6 +300,7 @@ class ImportTaxCalculator:
         icms_base_allocations: list[Decimal] | None = None
         if (
             icms_cst == "51"
+            and not art459
             and configuration.get(
                 "icms_base_allocation", "proportional_customs_value"
             )
@@ -379,6 +385,9 @@ class ImportTaxCalculator:
                 icms_operation_value = None
                 icms_deferred_value = None
                 icms_value = Decimal("0.00")
+            elif art459:
+                # Cálculo conjunto por alíquota após o rateio das despesas.
+                icms_base = icms_operation_value = icms_deferred_value = icms_value = Decimal(0)
             elif icms_cst == "51":
                 effective_rate = (
                     icms_rate
@@ -581,9 +590,18 @@ class ImportTaxCalculator:
                     self._money(taxes["icms"].get("value"))
                     - self._money(taxes["icms"]["duimp_value"])
                 )
-            benefit_code = item.get("benefit_code") or configuration.get(
-                "icms_benefit_code"
-            )
+            if art459:
+                if item.get("cfop") not in (None, "3102"):
+                    raise ImportTaxCalculationError("CFOP incompatível com art. 459 para revenda.")
+                taxes["icms"].update(
+                    pr_art459=True,
+                    duimp_value=(source_icms.get("duimp_value") if source_icms.get("pr_art459")
+                                 else taxes["icms"].get("duimp_value")),
+                    pr_subtotal=self._format_money(icms_base_numerator),
+                    tax_treatment_confirmed=tax_treatment_confirmed,
+                    diagnostic_only=not tax_treatment_confirmed,
+                )
+            benefit_code = configuration.get("icms_benefit_code") or item.get("benefit_code")
             if benefit_code:
                 item["benefit_code"] = str(benefit_code)
                 taxes["icms"]["benefit_code"] = str(benefit_code)
@@ -633,6 +651,8 @@ class ImportTaxCalculator:
             if portal_rtc is not None:
                 taxes["ibs_cbs"] = portal_rtc
             elif classification:
+                if art459:
+                    taxes["icms"]["pr_recalculate_rtc"] = True
                 ibs_uf_rate = self._decimal(configuration.get("ibs_uf_rate"))
                 ibs_mun_rate = self._decimal(configuration.get("ibs_mun_rate"))
                 cbs_rate = self._decimal(configuration.get("cbs_rate"))
@@ -673,7 +693,71 @@ class ImportTaxCalculator:
             item["tax_payload"] = taxes
             calculated_items.append(item)
 
+        self.allocate_pr_art459(calculated_items)
         return calculated_items, self.calculate_totals(calculated_items)
+
+    def allocate_pr_art459(self, items: list[dict[str, Any]]) -> None:
+        """Consulta SEFA/PR 008/2026: calcular ambas as bases por dentro.
+
+        Somar por alíquota na nota e ratear os dois impostos em centavos.
+        vBC/pICMS descrevem a operação cheia; só o devido entra em vNF.
+        Reaplicável após juntar regras distintas ou editar despesas da nota.
+        """
+        groups = {}
+        for item in items:
+            taxes = item.get("tax_payload") or {}
+            icms = taxes.get("icms") or {}
+            if icms.get("pr_art459"):
+                groups.setdefault(Decimal(icms["rate"]), []).append(taxes)
+        if groups:
+            # Os pesos da DUIMP não são colunas do item de rascunho. Preservar
+            # os de toda a nota (inclusive regras mistas) para edições posteriores.
+            for item in items:
+                item.setdefault("import_payload", {}).setdefault("pr_allocation_weights", {
+                    "customs_value": str(item.get("customs_value") or item.get("product_value") or "0"),
+                    "net_weight": str(item.get("net_weight") or "0"),
+                })
+        for rate, group in groups.items():
+            weights = [Decimal(row["icms"]["pr_subtotal"]) for row in group]
+            if min(weights) <= 0:
+                raise ImportTaxCalculationError("Art. 459 exige subtotal positivo por item.")
+            subtotal = sum(weights)
+            full = self._money(subtotal * 100 / (100 - rate))
+            effective = self._money(subtotal * 100 / 94)
+            operations = self.allocate(full - subtotal, weights)
+            payments = self.allocate(effective - subtotal, weights)
+            for taxes, amount, operation, due in zip(group, weights, operations, payments):
+                data = taxes["icms"]
+                deferred = operation - due
+                if operation <= 0 or deferred < 0:
+                    raise ImportTaxCalculationError("Confira os centavos do diferimento do art. 459.")
+                percentage = (100 * deferred / operation).quantize(self.RATE, rounding=ROUND_HALF_UP)
+                if abs(self._money(operation * percentage / 100) - deferred) > self.MONEY:
+                    raise ImportTaxCalculationError("pDif do art. 459 não fecha a quatro decimais. Revise o item.")
+                data.pop("difference", None)
+                if data.get("duimp_value") not in (None, ""):
+                    data["difference"] = self._format_money(due - self._money(data["duimp_value"]))
+                if data.get("pr_recalculate_rtc"):
+                    # Usar a diferença para não descontar duas vezes. Nunca alterar RTC do Portal.
+                    rtc = taxes["ibs_cbs"]
+                    base = Decimal(rtc["base"]) + Decimal(data["value"]) - due
+                    rtc["base"] = self._format_money(base)
+                    for tax in ("ibs_uf", "ibs_mun", "cbs"):
+                        rtc[tax + "_value"] = self._format_money(
+                            self._money(base * Decimal(rtc[tax + "_rate"]) / 100)
+                        )
+                    rtc["ibs_value"] = self._format_money(
+                        Decimal(rtc["ibs_uf_value"]) + Decimal(rtc["ibs_mun_value"])
+                    )
+                data.update(
+                    base=self._format_money(amount + operation),
+                    effective_base=self._format_money(amount + due),
+                    effective_rate="6.0000",
+                    operation_value=self._format_money(operation),
+                    deferment_rate=self._format_rate(percentage),
+                    deferred_value=self._format_money(deferred),
+                    value=self._format_money(due),
+                )
 
     def rtc_item_value(self, item: dict[str, Any]) -> Decimal:
         """Match the import entry valuation used for vNF, including embedded CIF only once."""
