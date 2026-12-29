@@ -83,8 +83,25 @@ class NfeXmlSigner:
             expected_cnpj=expected_cnpj,
         )
 
+        self.sign_element(root, inf_nfe, identifier, loaded)
+        signed_xml = etree.tostring(
+            root,
+            encoding="UTF-8",
+            xml_declaration=True,
+            pretty_print=False,
+        ).decode("utf-8")
+        self.verify(signed_xml, expected_cnpj=expected_cnpj)
+        return NfeXmlSignatureResult(
+            signed_xml=signed_xml,
+            certificate=loaded,
+            unsigned_checksum_sha256=self._sha256(xml_content),
+            signed_checksum_sha256=self._sha256(signed_xml),
+        )
+
+    def sign_element(self, root, target, identifier, loaded):
+        """Apply the NF-e signature profile to infNFe or infEvento."""
         digest_value = base64.b64encode(
-            hashlib.sha1(self._canonicalize(inf_nfe)).digest()
+            hashlib.sha1(self._canonicalize(target)).digest()
         ).decode("ascii")
         signature = self._signature_element(
             root,
@@ -101,20 +118,6 @@ class NfeXmlSigner:
         signature.find(
             f"{{{self.DS_NS}}}SignatureValue"
         ).text = base64.b64encode(signature_bytes).decode("ascii")
-
-        signed_xml = etree.tostring(
-            root,
-            encoding="UTF-8",
-            xml_declaration=True,
-            pretty_print=False,
-        ).decode("utf-8")
-        self.verify(signed_xml, expected_cnpj=expected_cnpj)
-        return NfeXmlSignatureResult(
-            signed_xml=signed_xml,
-            certificate=loaded,
-            unsigned_checksum_sha256=self._sha256(xml_content),
-            signed_checksum_sha256=self._sha256(signed_xml),
-        )
 
     def verify(
         self,

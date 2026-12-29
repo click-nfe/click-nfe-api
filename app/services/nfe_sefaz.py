@@ -336,12 +336,12 @@ class SefazClient:
         etree.SubElement(payload, f"{{{NS}}}nRec").text = receipt
         return self._request("receipt", "NFeRetAutorizacao4", "nfeRetAutorizacaoLote", payload, state, key, material)
 
-    def query_protocol(self, key: str, state: str, material: CertificateMaterial) -> SefazReply:
+    def query_protocol(self, key: str, state: str, material: CertificateMaterial, *, raw=False) -> SefazReply | bytes:
         payload = etree.Element(f"{{{NS}}}consSitNFe", nsmap={None: NS}, versao="4.00")
         etree.SubElement(payload, f"{{{NS}}}tpAmb").text = self.environment
         etree.SubElement(payload, f"{{{NS}}}xServ").text = "CONSULTAR"
         etree.SubElement(payload, f"{{{NS}}}chNFe").text = key
-        return self._request("protocol", "NFeConsultaProtocolo4", "nfeConsultaNF", payload, state, key, material)
+        return self._request("protocol", "NFeConsultaProtocolo4", "nfeConsultaNF", payload, state, key, material, raw=raw)
 
     def service_status(self, state, material):
         payload = etree.Element(f"{{{NS}}}consStatServ", nsmap={None: NS}, versao="4.00")
@@ -349,7 +349,7 @@ class SefazClient:
             etree.SubElement(payload, f"{{{NS}}}{tag}").text = value
         return self._request("status", "NFeStatusServico4", "nfeStatusServicoNF", payload, state, "", material)
 
-    def _request(self, operation, service, method, payload, state, key, material):
+    def _request(self, operation, service, method, payload, state, key, material, *, raw=False):
         endpoint = self.endpoint(state, operation)
         namespace = f"{NS}/wsdl/{service}"
         # Inclusive C14N includes any ancestor prefix in infNFe and SignedInfo.
@@ -388,6 +388,8 @@ class SefazClient:
                     f"SEFAZ retornou HTTP {response.status_code}; consulte a chave.",
                     reason=reason, http_status=response.status_code,
                 )
+            if raw:
+                return response.content
             try:
                 return parse_reply(response.content, key, kind=operation, expected_environment=self.environment)
             except SefazTransportError as exc:
