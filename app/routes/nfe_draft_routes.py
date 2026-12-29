@@ -5,6 +5,9 @@ from flask import Blueprint, Response, current_app, g, jsonify
 from marshmallow import ValidationError
 
 from ..auth import admin_required, auth_required, has_admin_tag
+from ..models.nfe_issuance import NfeCorrection
+from ..services import nfe_cce
+from ..services.nfe_cce_pdf import render_correction
 from ..services.nfe_renumber import replace_number
 from ..extensions import db
 from ..models.import_process import NfeDraftItem, NfeXmlVersion
@@ -663,3 +666,52 @@ def sign_nfe_xml_version(draft_id: str, xml_version_id: str):
         ),
         status_code,
     )
+
+
+def _correction_context(draft_id):
+    service = _sefaz_service()
+    draft = service.drafts.nfe_draft_query_for_current_user().filter_by(id=uuid_or_404(draft_id)).first_or_404()
+    return service, draft
+
+
+@nfe_draft_bp.get("/<draft_id>/sefaz/corrections")
+@auth_required
+def list_corrections(draft_id):
+    service, draft = _correction_context(draft_id)
+    try:
+        return jsonify(nfe_cce.summary(service, draft)), 200, {"Cache-Control": "no-store"}
+    except ValueError as exc:
+        return bad_request_response(exc)
+
+
+@nfe_draft_bp.post("/<draft_id>/sefaz/corrections")
+@admin_required
+def register_correction(draft_id):
+    service, draft = _correction_context(draft_id)
+    payload = json_payload()
+    action = payload.get("action")
+    if action not in ("send", "reconcile"):
+        return bad_request_response(ValueError("Ação de CC-e inválida."))
+    try:
+        return jsonify(nfe_cce.submit(service, draft, payload, reconcile=action == "reconcile"))
+    except (ValueError, FiscalCertificateError) as exc:
+        db.session.rollback()
+        return bad_request_response(exc)
+
+
+@nfe_draft_bp.get("/<draft_id>/sefaz/corrections/<event_id>/<any(xml,pdf):kind>")
+@auth_required
+def download_correction(draft_id, event_id, kind):
+    _, draft = _correction_context(draft_id)
+    try:
+        issue = nfe_cce.invoice(draft)
+    except ValueError as exc:
+        return bad_request_response(exc)
+    row = NfeCorrection.query.filter_by(
+        id=uuid_or_404(event_id), nfe_issuance_id=issue.id, status="registered",
+    ).filter(NfeCorrection.processed_xml.isnot(None)).first_or_404()
+    content = row.processed_xml.encode("utf-8") if kind == "xml" else render_correction(issue, row)
+    return Response(content, mimetype=f"application/{kind}", headers={
+        "Content-Disposition": f'attachment; filename="CCe-{issue.access_key}-{row.sequence:02d}.{kind}"',
+        "Cache-Control": "no-store",
+    })

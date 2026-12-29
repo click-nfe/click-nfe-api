@@ -8,6 +8,7 @@ from sqlalchemy import (
     Column,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     JSON,
     String,
@@ -353,4 +354,33 @@ class NfeProtocol(Base):
             name="uq_nfe_protocol_type_sequence",
         ),
         CheckConstraint("event_sequence > 0", name="ck_nfe_protocol_sequence"),
+    )
+
+
+class NfeCorrection(Base):
+    """One durable attempt. Only a definitive rejection releases the sequence."""
+
+    __tablename__ = "nfe_corrections"
+
+    id = uuid_pk()
+    nfe_issuance_id = Column(UUID(as_uuid=True), ForeignKey("nfe_issuances.id"), nullable=False)
+    actor_user_id = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
+    certificate_id = Column(UUID(as_uuid=True), ForeignKey("fiscal_certificates.id"), nullable=False)
+    sequence = Column(Integer, nullable=False)
+    correction = Column(Text, nullable=False)
+    status = Column(String(16), nullable=False)
+    code = Column(String(8))
+    message = Column(Text)
+    protocol = Column(String(20))
+    created_at = Column(DateTime, nullable=False)
+    registered_at = Column(String(32))
+    signed_xml = Column(Text, nullable=False)
+    response_xml = Column(Text)
+    processed_xml = Column(Text)
+
+    __table_args__ = (
+        CheckConstraint("sequence BETWEEN 1 AND 20", name="ck_cce_sequence"),
+        CheckConstraint("status IN ('pending','registered','rejected')", name="ck_cce_status"),
+        Index("uq_cce_active", nfe_issuance_id, sequence, unique=True,
+              postgresql_where=status != "rejected", sqlite_where=status != "rejected"),
     )
