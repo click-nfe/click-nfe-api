@@ -40,6 +40,14 @@ def _csv_env(name: str, default: str) -> list[str]:
 
 
 class Config:
+    ASAAS_ENVIRONMENT = os.getenv("ASAAS_ENVIRONMENT", "disabled").lower()
+    ASAAS_API_KEY = os.getenv("ASAAS_API_KEY", "")
+    ASAAS_WEBHOOK_TOKEN = os.getenv("ASAAS_WEBHOOK_TOKEN", "")
+    BILLING_RETURN_ORIGIN = os.getenv("BILLING_RETURN_ORIGIN", "https://www.clicknfe.com")
+    BILLING_CHECKOUT_ENABLED = os.getenv("BILLING_CHECKOUT_ENABLED", "false").lower() == "true"
+    BILLING_ENFORCE_CREDITS = os.getenv("BILLING_ENFORCE_CREDITS", "false").lower() == "true"
+    BILLING_CREDIT_UNIT = os.getenv("BILLING_CREDIT_UNIT", "duimp")
+    BILLING_CREDIT_COST = int(os.getenv("BILLING_CREDIT_COST", "1"))
     APP_ENV = os.getenv("APP_ENV", "development")
     GCP_PROJECT_ID = os.getenv("GCP_PROJECT_ID") or os.getenv("GOOGLE_CLOUD_PROJECT")
     SECRET_KEY = os.getenv("SECRET_KEY")
