@@ -4,7 +4,7 @@ from copy import deepcopy
 from decimal import Decimal, InvalidOperation, ROUND_DOWN, ROUND_HALF_UP
 from typing import Any
 
-from .nfe_icms import SN_NO_OWN, validate_benefit, validate_rule_icms
+from .nfe_icms import SN_NO_OWN, validate_benefit, validate_rule_icms, zero_highlight_cst90
 from .portal_item_fiscal import PortalRtcError, portal_rtc_group, without_embedded_additions
 
 
@@ -60,6 +60,7 @@ class ImportTaxCalculator:
                 "51, 60, 70 ou 90."
             )
         raw_icms_rate = configuration.get("icms_rate")
+        zero_highlight = zero_highlight_cst90(configuration)
         has_icms_rate = raw_icms_rate not in (None, "")
         icms_rate = self._decimal(raw_icms_rate)
         # Optional rate used only to compose the base "por dentro"; pICMS stays the highlighted rate.
@@ -130,7 +131,7 @@ class ImportTaxCalculator:
                     "A alíquota nominal do ICMS, quando informada, deve ser "
                     "maior que zero e menor que 100."
                 )
-        elif not Decimal("0") < icms_rate < Decimal("100"):
+        elif not zero_highlight and (not icms_rate.is_finite() or not Decimal("0") < icms_rate < Decimal("100")):
             raise ImportTaxCalculationError(
                 "A alíquota de ICMS deve ser maior que zero e menor que 100."
             )
@@ -526,7 +527,7 @@ class ImportTaxCalculator:
                 ),
                 "tax_treatment_confirmed": (
                     tax_treatment_confirmed
-                    if csosn or icms_cst in self.NON_TAXED_ICMS_CSTS | self.REVIEWABLE_ICMS_CSTS
+                    if zero_highlight or csosn or icms_cst in self.NON_TAXED_ICMS_CSTS | self.REVIEWABLE_ICMS_CSTS
                     else None
                 ),
                 "diagnostic_only": (

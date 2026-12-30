@@ -367,6 +367,11 @@ class CreateNfeDraftFromDuimpSchema(Schema):
 
 
 class CreateNfeDocumentPlanSchema(Schema):
+    item_expense_totals = fields.Dict(
+        keys=fields.String(validate=validate.Regexp(r"^[0-9]{1,12}\Z")),
+        values=fields.String(validate=validate.Regexp(r"^[0-9]{1,13}(?:\.[0-9]{1,2})?\Z")),
+        validate=validate.Length(min=1),
+    )
     international_totals = fields.Dict(
         keys=fields.String(validate=validate.OneOf(("freight", "insurance"))),
         values=fields.String(validate=validate.Regexp(r"^[0-9]{1,13}(?:\.[0-9]{1,2})?\Z")),

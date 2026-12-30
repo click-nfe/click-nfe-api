@@ -60,12 +60,12 @@ from app.services.fiscal_certificate import (
 )
 from app.services.fiscal_certificate_registry import FiscalCertificateRegistry
 from app.services.fiscal_reference import FiscalReferenceService
-from app.services.import_allocation import INTERNATIONAL, item_order, prepare_import_items
+from app.services.import_allocation import INTERNATIONAL, item_order, prepare_import_items, reconcile_thc
 from app.services.import_tax_calculator import ImportTaxCalculator
 from app.services.nfe_issuance_state import NfeIdempotency
 from app.services import exporter_context
 from app.services.nfe_context import NfeContextResolver
-from app.services.nfe_icms import PR_ART459, validate_benefit, validate_regime, validate_rule_icms
+from app.services.nfe_icms import PR_ART459, validate_benefit, validate_regime, validate_rule_icms, zero_highlight_cst90
 from app.services.nfe_payment import payment_errors
 from app.services.nfe_xml_builder import NfeXmlBuilder
 from app.services.nfe_xml_text import item_text_errors, product_text
@@ -1770,6 +1770,14 @@ class ImportNfeService:
         config = rule.configuration_json or {}
         validate_rule_icms(rule.tax_regime, config)
         validate_benefit(config, uf=rule.issuer_state)
+        if zero_highlight_cst90(config) and (
+            rule.issuer_state != "PR" or str(rule.tax_regime) != "3"
+            or rule.import_modality != "direct" or rule.ncm_scope_type != "exact"
+        ):
+            raise ValueError(
+                "CST 90 com destaque zero: selecione PR, Regime Normal, "
+                "importação própria e NCM específico."
+            )
         if config.get("icms_pr_art459") and (
             rule.issuer_state != "PR" or str(rule.tax_regime) != "3"
             or rule.import_purpose != "resale" or rule.import_modality != "direct"
@@ -3063,6 +3071,9 @@ class ImportNfeService:
             )
             for name, value in shared_costs.items()
         }
+        item_expenses = payload.get("item_expense_totals")
+        if item_expenses is not None:
+            allocations["thc"] = reconcile_thc(source_items, allocations, item_expenses)
 
         now = datetime.utcnow()
         previous_plans = (
@@ -3251,6 +3262,7 @@ class ImportNfeService:
                 for name in INTERNATIONAL
             },
             "manual_shared_costs": payload.get("additional_costs") or {},
+            **({"item_expense_totals": item_expenses} if item_expenses is not None else {}),
             "documents_count": len(document_rows),
             "items_count": len(source_items),
             "customs_value": self._money_text(total_customs_value),
@@ -6483,8 +6495,9 @@ class ImportNfeService:
             current_icms = deepcopy((row.tax_payload or {}).get("icms") or {})
             snapshot = (row.tax_rule_snapshot or {}).get("configuration_json")
             live = row.tax_rule.configuration_json if row.tax_rule else None
-            if current_icms.get("benefit_code") or (live or {}).get("icms_benefit_code"):
-                # Uma revisão posterior não pode confirmar um benefício retroativamente.
+            if (current_icms.get("benefit_code") or (live or {}).get("icms_benefit_code")
+                    or zero_highlight_cst90(snapshot or {}) or zero_highlight_cst90(live or {})):
+                # Revisões posteriores não podem mudar benefício ou zerar destaque retroativamente.
                 configuration = deepcopy(snapshot or self._tax_configuration_from_item(row))
             else:
                 configuration = deepcopy(live) if live else self._tax_configuration_from_item(row)

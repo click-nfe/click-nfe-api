@@ -9,6 +9,24 @@ CENT = Decimal("0.01")
 INTERNATIONAL = {"freight": "frete", "insurance": "seguro"}
 
 
+def reconcile_thc(items, allocations, targets):
+    """Only distribute the existing THC. Preserve all other expense allocations."""
+    numbers = [str(item.get("number") or "") for item in items]
+    if len(set(numbers)) != len(numbers) or set(numbers) != set(targets):
+        raise ValueError("Confira as despesas de todos os itens da DUIMP, sem duplicidades.")
+    thc = []
+    for index, number in enumerate(numbers):
+        other = sum(shares[index] for name, shares in allocations.items() if name != "thc")
+        share = Decimal(targets[number]) - other
+        if not share.is_finite() or share < 0 or share != share.quantize(CENT):
+            raise ValueError(f"Item {number}: o total deve cobrir as despesas sem o THC (R$ {other:.2f}).")
+        thc.append(share)
+    if sum(thc) != sum(allocations["thc"]):
+        expected = sum(sum(shares) for shares in allocations.values())
+        raise ValueError(f"As despesas por item devem somar R$ {expected:.2f}. Confira o rateio do THC.")
+    return thc
+
+
 def item_order(number: Any) -> tuple[int, int]:
     text = str(number or "").strip()
     return (0, int(text)) if text.isdecimal() else (1, 0)

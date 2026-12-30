@@ -23,6 +23,28 @@ def validate_regime(crt, cst, csosn):
 PR_ART459 = "PR830131"
 
 
+def zero_highlight_cst90(config):
+    """Identify an explicit zero, never a missing/defaulted rate."""
+    if config.get("icms_cst") != "90" or "icms_csosn" in config:
+        return False
+    try:
+        rate = Decimal(str(config.get("icms_rate")))
+        if not rate.is_zero():
+            return False
+        gross = Decimal(str(config.get("icms_gross_up_rate")))
+    except InvalidOperation:
+        return False
+    return (
+        gross.is_finite() and 0 < gross < 100
+        and gross == gross.quantize(Decimal("0.0001"))
+        and config.get("icms_tax_treatment_confirmed") is True
+        and not config.get("icms_pr_art459")
+        and not any(v not in (None, "") for k, v in config.items() if (
+            k.startswith("icms_st_") or k in {"icms_base_reduction_rate", "icms_deferment_rate"}
+        ))
+    )
+
+
 def validate_benefit(config, *, uf=None):
     code = config.get("icms_benefit_code")
     if code not in (None, "", "SEM CBENEF"):
