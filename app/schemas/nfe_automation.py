@@ -2,7 +2,7 @@ from decimal import Decimal, InvalidOperation
 
 from marshmallow import EXCLUDE, Schema, ValidationError, fields, validate, validates_schema
 
-from ..services.nfe_icms import validate_rule_icms
+from ..services.nfe_icms import validate_rule_icms, zero_highlight_cst90
 from ..models import FiscalEnvironment, ImportPurpose
 from ..nfe_reference import NFE_TRANSPORT_MODE_CODES
 from .import_process import (
@@ -315,7 +315,9 @@ class ClientImportTaxRuleSchema(Schema):
                 "configuration_json.icms_rate deve ser numérico.",
                 field_name="configuration_json",
             )
-        if not Decimal("0") < rate < Decimal("100"):
+        if zero_highlight_cst90(configuration):
+            return
+        if not rate.is_finite() or not Decimal("0") < rate < Decimal("100"):
             raise ValidationError(
                 "configuration_json.icms_rate deve ser maior que 0 e menor que 100.",
                 field_name="configuration_json",
