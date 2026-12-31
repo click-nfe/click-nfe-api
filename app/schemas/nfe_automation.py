@@ -90,6 +90,11 @@ class ClientImportTaxRuleSchema(Schema):
         configuration = data.get("configuration_json")
         if configuration is None:
             return
+        if not isinstance(configuration.get("item_selection_only", False), bool):
+            raise ValidationError(
+                "A opção de seleção somente por item deve ser booleana.",
+                field_name="configuration_json",
+            )
         nested_defaults = (
             (
                 "document_defaults",
@@ -469,7 +474,14 @@ class NfeItemClassificationInputSchema(Schema):
         required=True,
         validate=validate.OneOf(ImportPurpose.values()),
     )
-    tax_rule_id = fields.UUID(load_default=None, allow_none=True)
+    # Omitir preserva a escolha anterior; null volta à resolução automática.
+    tax_rule_id = fields.UUID(allow_none=True)
+    tax_rule_revision = fields.Integer(strict=True, validate=validate.Range(min=1))
+
+    @validates_schema
+    def validate_rule_revision(self, data, **kwargs):
+        if "tax_rule_revision" in data and not data.get("tax_rule_id"):
+            raise ValidationError("Informe a regra selecionada para conferir sua revisão.")
 
 
 class BulkNfeItemClassificationSchema(Schema):

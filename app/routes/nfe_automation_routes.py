@@ -73,6 +73,7 @@ def import_tax_rule_diagnostics(client_id: str):
                 "items": items,
                 "conflicts": result["conflicts"],
                 "summary": result["summary"],
+                "supports_item_selection_only": True,
             }
         )
     except ValueError as exc:
@@ -196,6 +197,7 @@ def get_item_classifications(process_id: str):
             service.get_item_classification_state(
                 process,
                 payload.get("duimp_snapshot_id"),
+                include_rule_options=True,
             )
         )
     except ValidationError as exc:
