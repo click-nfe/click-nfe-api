@@ -159,7 +159,7 @@ def test_simulator_prefers_exact_then_prefix_then_default(tax_rule_api):
         assert body["selection"]["matched_ncm_pattern"] == expected_pattern
 
 
-def test_items_resolve_independently_and_detect_stale_snapshot(tax_rule_api):
+def _create_profile(tax_rule_api):
     profile = tax_rule_api["http"].put(
         f'/clients/{tax_rule_api["client_id"]}/fiscal-profile',
         headers=tax_rule_api["headers"],
@@ -178,6 +178,10 @@ def test_items_resolve_independently_and_detect_stale_snapshot(tax_rule_api):
         },
     )
     assert profile.status_code == 200, profile.get_json()
+
+
+def test_items_resolve_independently_and_detect_stale_snapshot(tax_rule_api):
+    _create_profile(tax_rule_api)
 
     default_rule = _create_rule(
         tax_rule_api,
@@ -311,3 +315,92 @@ def test_simulator_cannot_access_another_organization(tax_rule_api):
         "error": "bad_request",
         "message": "Cliente não encontrado para a organização atual.",
     }
+
+
+@pytest.fixture
+def shared_ncm(tax_rule_api):
+    api = tax_rule_api
+    _create_profile(api)
+    http, headers = api["http"], api["headers"]
+    scope = dict(import_purpose="fixed_asset", ncm_scope_type="exact", ncm_patterns=["84249090"])
+    config = dict(cfop="3551", icms_origin="1", icms_cst="90", icms_rate="19.5",
+                  icms_tax_treatment_confirmed=True)
+    auto = _create_rule(api, **scope, name="Peças", configuration_json=config)
+    manual = _create_rule(api, **scope, name="Máquina", configuration_json={
+        **config, "icms_rate": "0", "icms_gross_up_rate": "19.5", "item_selection_only": True,
+    })
+    process = http.post("/import-processes", headers=headers,
+                        json={"importer_id": api["client_id"], "source": "manual"}).get_json()
+    path = f'/import-processes/{process["id"]}'
+    snapshot = http.post(f"{path}/duimp-snapshots", headers=headers, json={
+        "duimp_number": "26BR0000999999-1",
+        "raw_payload": {
+            "numero": "26BR0000999999-1", "dataRegistro": "2026-09-19",
+            "modalidadeImportacao": "direct",
+            "itens": [
+                {"numeroItem": str(n), "codigoProduto": f"TESTE-{n}", "descricao": f"Item {n}",
+                 "ncm": "84249090", "quantidade": "1", "unidade": "UN", "valorProduto": "80.50"}
+                for n in range(1, 13)
+            ],
+        },
+    }).get_json()
+    url = f"{path}/item-classifications"
+    query = {"duimp_snapshot_id": snapshot["id"]}
+
+    def read():
+        return http.get(url, headers=headers, query_string=query).get_json()
+
+    def save(**choice):
+        items = [{"duimp_item_number": str(n), "import_purpose": "fixed_asset"} for n in range(1, 13)]
+        items[0].update(choice)
+        return http.put(url, headers=headers, json={**query, "items": items})
+
+    return auto, manual, read, save
+
+
+def test_explicit_rule_survives_reclassification_without_affecting_siblings(shared_ncm, tax_rule_api):
+    auto, manual, read, save = shared_ncm
+    state = read()
+    options = state["rule_options_by_ncm"]["84249090"]
+    assert {r["id"]: r["item_selection_only"] for r in options} == {auto["id"]: False, manual["id"]: True}
+    saved = save(tax_rule_id=manual["id"], tax_rule_revision=1)
+    assert saved.status_code == 200, saved.get_json()
+    assert saved.get_json()["ready_for_draft"]
+    assert save().status_code == 200  # Older clients omit tax_rule_id.
+    first, *others = (item["tax_rule"] for item in read()["items"])
+    assert first["id"] == manual["id"] and first["explicit_rule"]
+    assert len(others) == 11
+    assert all(r["id"] == auto["id"] and not r["explicit_rule"] for r in others)
+
+    draft = tax_rule_api["http"].post(
+        f'/import-processes/{state["process_id"]}/nfe-draft/from-duimp',
+        headers=tax_rule_api["headers"],
+        json={"environment": "production", "series": "1", "import_purpose": "fixed_asset",
+              "duimp_snapshot_id": state["snapshot_id"]},
+    )
+    assert draft.status_code == 201, draft.get_json()
+    taxes = [i["tax_payload"]["icms"] for i in draft.get_json()["draft"]["fiscal_payload"]["items"]]
+    assert [t["value"] for t in taxes] == ["0.00"] + ["19.50"] * 11
+    assert all(t["base"] == "100.00" for t in taxes)
+    reset = save(tax_rule_id=None).get_json()["items"][0]["tax_rule"]
+    assert reset["id"] == auto["id"] and not reset["explicit_rule"]
+
+
+def test_unavailable_item_rule_never_silently_falls_back(shared_ncm, tax_rule_api):
+    auto, manual, read, save = shared_ncm
+    api = tax_rule_api
+    assert save(tax_rule_id=manual["id"]).status_code == 200
+    wrong_ncm = _create_rule(api, import_purpose="fixed_asset", ncm_scope_type="exact",
+                             ncm_patterns=["84242000"])
+    assert save(tax_rule_id=wrong_ncm["id"]).status_code == 400
+    path = f'/clients/{api["client_id"]}/import-tax-rules/{manual["id"]}'
+    assert api["http"].put(path, headers=api["headers"], json={"priority": 120}).status_code == 200
+    assert save(tax_rule_id=manual["id"], tax_rule_revision=1).status_code == 400
+    assert save().status_code == 400
+    assert read()["items"][0]["status"] == "stale_tax_rule"
+    assert save(tax_rule_id=manual["id"], tax_rule_revision=2).status_code == 200
+    assert api["http"].delete(path, headers=api["headers"]).status_code == 204
+    assert save(tax_rule_id=manual["id"]).status_code == 400
+    state = read()
+    assert state["items"][0]["status"] == "inactive_tax_rule"
+    assert [r["id"] for r in state["rule_options_by_ncm"]["84249090"]] == [auto["id"]]

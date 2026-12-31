@@ -1441,6 +1441,7 @@ class ImportNfeService:
         ncm: str,
         reference_date: date | None,
         rule_id=None,
+        for_item: bool = False,
     ) -> dict[str, Any]:
         self.get_client_for_current_user(client_id)
         normalized_ncm = self._digits(ncm)
@@ -1465,6 +1466,8 @@ class ImportNfeService:
                 ncm=normalized_ncm,
                 reference_date=reference_date,
             )
+            if self._item_selection_only(rule) and not (for_item and rule_id):
+                reasons.append("item_selection_only")
             score = (
                 self._tax_rule_score(rule, normalized_ncm)
                 if not reasons
@@ -1598,12 +1601,18 @@ class ImportNfeService:
             if self._tax_rules_are_ambiguous(rule, candidate)
         ]
 
+    @staticmethod
+    def _item_selection_only(rule: ClientImportTaxRule) -> bool:
+        return (rule.configuration_json or {}).get("item_selection_only") is True
+
     @classmethod
     def _tax_rules_are_ambiguous(
         cls,
         first: ClientImportTaxRule,
         second: ClientImportTaxRule,
     ) -> bool:
+        if cls._item_selection_only(first) or cls._item_selection_only(second):
+            return False
         if first.priority != second.priority:
             return False
         if bool(first.import_modality) != bool(second.import_modality):
@@ -2655,10 +2664,44 @@ class ImportNfeService:
     # ------------------------------------------------------------------
     # Classificação fiscal por item
     # ------------------------------------------------------------------
+    def _item_rule_options(self, rules, *, profile, modality, ncm, registration_date):
+        """Opções para todas as finalidades, sem o limite das sugestões de diagnóstico."""
+        if not profile or len(ncm) != 8:
+            return []
+        options = []
+        for rule in rules:
+            if self._tax_rule_mismatch_reasons(
+                rule,
+                issuer_state=profile.state,
+                tax_regime=profile.tax_regime,
+                import_purpose=rule.import_purpose,
+                import_modality=modality,
+                ncm=ncm,
+                reference_date=registration_date,
+            ):
+                continue
+            config = rule.configuration_json or {}
+            options.append({
+                "id": str(rule.id),
+                "name": rule.name,
+                "revision": rule.revision or 1,
+                "import_purpose": rule.import_purpose,
+                "item_selection_only": self._item_selection_only(rule),
+                "cfop": config.get("cfop") or self._resolve_cfop(rule.import_purpose),
+                "icms_cst": config.get("icms_cst"),
+                "icms_csosn": config.get("icms_csosn"),
+                "icms_rate": config.get("icms_rate"),
+                "icms_gross_up_rate": config.get("icms_gross_up_rate"),
+                "icms_benefit_code": config.get("icms_benefit_code"),
+            })
+        return sorted(options, key=lambda option: (option["name"], option["id"]))
+
     def get_item_classification_state(
         self,
         process: ImportProcess,
         snapshot_id=None,
+        *,
+        include_rule_options: bool = False,
     ) -> dict[str, Any]:
         snapshot = self._snapshot_for_process(process, snapshot_id)
         normalized = (
@@ -2694,9 +2737,16 @@ class ImportNfeService:
         items = []
         purpose_counts: dict[str, int] = {}
         latest_updated_at = None
+        options_by_ncm = {}
 
         for source in sorted(normalized.get("items") or [], key=lambda row: item_order(row.get("number"))):
             number = str(source.get("number") or "")
+            item_ncm = self._digits(source.get("ncm"))
+            if include_rule_options and item_ncm not in options_by_ncm:
+                options_by_ncm[item_ncm] = self._item_rule_options(
+                    active_rules, profile=profile, modality=normalized.get("import_modality"),
+                    ncm=item_ncm, registration_date=registration_date,
+                )
             row = by_number.get(number)
             purpose = row.import_purpose if row else None
             rule = row.tax_rule if row else None
@@ -2741,7 +2791,6 @@ class ImportNfeService:
                 and status != "classified"
                 and profile is not None
             ):
-                item_ncm = self._digits(source.get("ncm"))
                 for candidate in active_rules:
                     if candidate.import_purpose != purpose:
                         continue
@@ -2754,6 +2803,8 @@ class ImportNfeService:
                         ncm=item_ncm,
                         reference_date=registration_date,
                     )
+                    if not reasons:
+                        continue
                     rule_candidates.append(
                         {
                             "id": str(candidate.id),
@@ -2819,6 +2870,7 @@ class ImportNfeService:
                             "active": rule.active,
                             "revision": current_revision,
                             "applied_revision": applied_revision,
+                            "explicit_rule": self._has_explicit_rule(row),
                         }
                         if rule
                         else None
@@ -2844,6 +2896,7 @@ class ImportNfeService:
         return {
             "process_id": str(process.id),
             "snapshot_id": str(snapshot.id),
+            **({"rule_options_by_ncm": options_by_ncm} if include_rule_options else {}),
             "items": items,
             "total_items": len(items),
             "classified_count": classified_count,
@@ -2859,6 +2912,11 @@ class ImportNfeService:
             and classified_count == len(items),
             "latest_updated_at": self._iso(latest_updated_at),
         }
+
+    @staticmethod
+    def _has_explicit_rule(row: NfeItemClassification) -> bool:
+        selection = (row.tax_rule_snapshot or {}).get("selection") or {}
+        return selection.get("explicit_rule") is True
 
     def save_item_classifications(
         self,
@@ -2888,12 +2946,20 @@ class ImportNfeService:
                     f"Item {item_number} não pertence ao snapshot informado."
                 )
             purpose = requested["import_purpose"]
-            preserved = self.item_classification_query_for_current_user().filter(
+            row = self.item_classification_query_for_current_user().filter(
                 NfeItemClassification.duimp_snapshot_id == snapshot.id,
                 NfeItemClassification.duimp_item_number == item_number,
             ).first()
-            if preserved and preserved.source == "simplified" and preserved.import_purpose == purpose and not requested.get("tax_rule_id"):
-                continue
+            rule_id = requested.get("tax_rule_id")
+            expected_revision = requested.get("tax_rule_revision")
+            if row and row.import_purpose == purpose:
+                if row.source == "simplified" and not rule_id:
+                    continue
+                if "tax_rule_id" not in requested and self._has_explicit_rule(row):
+                    rule_id = row.tax_rule_id
+                    expected_revision = row.tax_rule_snapshot.get("revision")
+                    if not rule_id:
+                        raise ValueError(f"Item {item_number}: selecione novamente a regra fiscal.")
             resolution = self.resolve_import_tax_rule(
                 client_id=process.importer_id,
                 issuer_state=profile.state,
@@ -2904,9 +2970,15 @@ class ImportNfeService:
                 reference_date=self._date_value(
                     normalized.get("registration_date")
                 ),
-                rule_id=requested.get("tax_rule_id"),
+                rule_id=rule_id,
+                for_item=True,
             )
             rule = resolution["rule"]
+            if expected_revision is not None and (not rule or (rule.revision or 1) != expected_revision):
+                raise ValueError(
+                    f"Item {item_number}: a regra fiscal foi alterada. "
+                    "Atualize a classificação e confira a nova revisão."
+                )
             configuration = dict(rule.configuration_json or {}) if rule else {}
             configured_cfop = self._digits(configuration.get("cfop"))
             cfop = (
@@ -2917,14 +2989,6 @@ class ImportNfeService:
                 else None
             )
 
-            row = (
-                self.item_classification_query_for_current_user()
-                .filter(
-                    NfeItemClassification.duimp_snapshot_id == snapshot.id,
-                    NfeItemClassification.duimp_item_number == item_number,
-                )
-                .first()
-            )
             if row is None:
                 row = NfeItemClassification(
                     organization_id=self._require_organization_id(),
@@ -2952,7 +3016,7 @@ class ImportNfeService:
 
         process.updated_at = now
         db.session.flush()
-        return self.get_item_classification_state(process, snapshot.id)
+        return self.get_item_classification_state(process, snapshot.id, include_rule_options=True)
 
     def _item_classification_map(
         self,
