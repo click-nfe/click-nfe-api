@@ -529,7 +529,39 @@ class NfeForeignSupplierUpdateSchema(Schema):
     )
 
 
+class PrDocumentAmounts(Schema):
+    cif = fields.String(required=True, validate=validate.Regexp(r"^[0-9]{1,13}\.[0-9]{2}\Z"))
+    base = fields.String(required=True, validate=validate.Regexp(r"^[0-9]{1,13}\.[0-9]{2}\Z"))
+    icms = fields.String(required=True, validate=validate.Regexp(r"^[0-9]{1,13}\.[0-9]{2}\Z"))
+
+
+class PrDocumentItem(PrDocumentAmounts):
+    number = fields.String(required=True, validate=validate.Regexp(r"^[1-9][0-9]{0,4}\Z"))
+    ncm = fields.String(required=True, validate=validate.Regexp(r"^[0-9]{8}\Z"))
+
+
+class PrDocumentReference(PrDocumentAmounts):
+    duimp = fields.String(required=True, validate=validate.Regexp(r"^[0-9]{2}BR[0-9]{11}\Z"))
+    invoice = fields.String(required=True, validate=validate.Regexp(r"^[0-9]{1,13}\.[0-9]{2}\Z"))
+    items = fields.List(fields.Nested(PrDocumentItem), required=True, validate=validate.Length(min=1, max=990))
+
+
+class PrReconciliationSchema(Schema):
+    action = fields.String(required=True, validate=validate.OneOf(["preview", "apply", "undo"]))
+    updated_at = fields.String(required=True, validate=validate.Length(min=1, max=40))
+    reference = fields.Nested(PrDocumentReference)
+    reason = fields.String(validate=validate.Length(min=10, max=500))
+
+    @validates_schema
+    def check_operation(self, data, **kwargs):
+        if ("reference" in data) != (data["action"] != "undo"):
+            raise ValidationError("Confira a referência documental para esta ação.")
+        if data["action"] != "preview" and len(data.get("reason", "").strip()) < 10:
+            raise ValidationError("Justifique a conciliação ou o estorno em pelo menos 10 caracteres.")
+
+
 class UpdateNfeDraftSchema(Schema):
+    pr_reconciliation = fields.Nested(PrReconciliationSchema)
     document = fields.Nested(NfeDocumentOptionsSchema)
     issuer = fields.Nested(NfeIssuerUpdateSchema)
     foreign_supplier = fields.Nested(NfeForeignSupplierUpdateSchema)
@@ -543,6 +575,8 @@ class UpdateNfeDraftSchema(Schema):
     def validate_has_changes(self, data, **kwargs):
         if not data:
             raise ValidationError("Informe ao menos uma seção para atualizar.")
+        if "pr_reconciliation" in data and len(data) != 1:
+            raise ValidationError("Salve as outras alterações antes de conciliar.")
 
 
 class GenerateXmlSchema(Schema):

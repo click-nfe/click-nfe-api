@@ -61,6 +61,7 @@ from app.services.fiscal_certificate import (
 from app.services.fiscal_certificate_registry import FiscalCertificateRegistry
 from app.services.fiscal_reference import FiscalReferenceService
 from app.services.import_allocation import INTERNATIONAL, item_order, prepare_import_items, reconcile_thc
+from app.services import pr_draft_reconciliation as pr_documents
 from app.services.import_tax_calculator import ImportTaxCalculator
 from app.services.nfe_issuance_state import NfeIdempotency
 from app.services import exporter_context
@@ -4129,6 +4130,36 @@ class ImportNfeService:
             "reviewed_recipient": suggestion,
         }
 
+    def _reconcile_pr_draft(self, draft, rows, fiscal, command, now):
+        if draft.number is not None or draft.access_key or not draft.planned_document:
+            raise ValueError("A conciliação exige uma nota de plano sem número ou chave.")
+        if not draft.updated_at or command["updated_at"] != draft.updated_at.isoformat():
+            raise ValueError("O rascunho mudou. Atualize a página e confira os valores novamente.")
+        plan = draft.planned_document.document_plan
+        if (plan.status != "planned" or plan.import_process_id != draft.import_process_id
+                or plan.duimp_snapshot_id != draft.duimp_snapshot_id):
+            raise ValueError("O plano mudou. Abra o rascunho ativo.")
+        previous = fiscal.get("pr_reconciliation")
+        if command["action"] == "undo":
+            if not previous:
+                raise ValueError("Não há conciliação para desfazer.")
+            pr_documents.write_values(rows, previous["original"], now)
+            del fiscal["pr_reconciliation"]
+        else:
+            if previous:
+                raise ValueError("Desfaça a conciliação atual antes de aplicar outra.")
+            fiscal["pr_reconciliation"] = pr_documents.reconcile(
+                fiscal, draft.planned_document, rows, command["reference"], now,
+            )
+        if command["action"] != "preview":
+            event = self._draft_audit_event(
+                section="pr_reconciliation", reason=command["reason"].strip(),
+                previous=previous or {"items": fiscal["pr_reconciliation"]["original"]},
+                current={"reference": command.get("reference"), "items": pr_documents.capture(rows)},
+                changed_at=now,
+            )
+            fiscal.setdefault("audit_trail", []).append(event)
+
     def update_draft_metadata(
         self,
         draft: NfeDraft,
@@ -4284,6 +4315,15 @@ class ImportNfeService:
             ).first()
             is not None
         )
+        if "pr_reconciliation" in payload:
+            if had_xml_versions:
+                raise ValueError("A conciliação é exclusiva de prévias sem XML fiscal.")
+            self._reconcile_pr_draft(draft, rows, fiscal_payload, payload["pr_reconciliation"], now)
+        if fiscal_payload.get("pr_reconciliation") and "additional_costs" in payload:
+            # O editor reenvia as despesas mesmo ao salvar apenas o transporte.
+            if any(self._decimal(value) != self._decimal(previous_additional_costs.get(key))
+                   for key, value in payload.pop("additional_costs").items()):
+                raise ValueError("Desfaça a conciliação antes de alterar as despesas.")
         if "additional_costs" in payload:
             next_costs = {
                 **previous_additional_costs,
@@ -4311,6 +4351,14 @@ class ImportNfeService:
         self._refresh_draft_payload_from_items(
             draft, additional_update=payload.get("additional_info") or {},
         )
+        if draft.fiscal_payload.get("pr_reconciliation"):
+            totals = draft.fiscal_payload["totals"]
+            ref = draft.fiscal_payload["pr_reconciliation"]["reference"]
+            if any(Decimal(totals[name]) != Decimal(ref[key]) for name, key in (
+                ("products_value", "cif"), ("icms_base", "base"), ("icms_value", "icms"),
+                ("invoice_value", "invoice"), ("rtc_invoice_value", "invoice"),
+            )):
+                raise ValueError("Os totais calculados pelos itens não fecham com a referência informada.")
         validation = self.validate_nfe_payload(draft.fiscal_payload)
         draft.validation_errors = validation.errors or None
         draft.validation_warnings = validation.warnings or None
@@ -4344,6 +4392,14 @@ class ImportNfeService:
 
     def update_draft_item(self, draft: NfeDraft, item: NfeDraftItem, payload: dict[str, Any]) -> NfeDraftItem:
         self._assert_draft_editable(draft)
+        if (draft.fiscal_payload or {}).get("pr_reconciliation") and (
+            any(k in payload and payload[k] != getattr(item, k) for k in ("cfop", "ncm"))
+            or any(k in payload and self._decimal(payload[k]) != self._decimal(getattr(item, k))
+                   for k in ("product_value", "commercial_quantity", "commercial_unit_value",
+                             "taxable_quantity", "taxable_unit_value", "freight_value",
+                             "insurance_value", "discount_value", "other_value"))
+        ):
+            raise ValueError("Desfaça a conciliação antes de alterar os valores ou a classificação do item.")
         product_changed = (
             "product_value" in payload
             and self._decimal(payload["product_value"]) != self._decimal(item.product_value)
@@ -4433,6 +4489,8 @@ class ImportNfeService:
         payload: dict[str, Any],
     ) -> dict[str, Any]:
         self._assert_draft_editable(draft)
+        if (draft.fiscal_payload or {}).get("pr_reconciliation"):
+            raise ValueError("Desfaça a conciliação antes de ajustar o imposto do item.")
         had_xml_versions = NfeXmlVersion.query.filter(
             NfeXmlVersion.nfe_draft_id == draft.id
         ).first() is not None
