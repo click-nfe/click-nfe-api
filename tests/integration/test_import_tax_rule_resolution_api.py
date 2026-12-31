@@ -337,6 +337,9 @@ def shared_ncm(tax_rule_api):
         "raw_payload": {
             "numero": "26BR0000999999-1", "dataRegistro": "2026-09-19",
             "modalidadeImportacao": "direct",
+            "foreignSupplier": {"code": "EXP-A", "name": "Exporter Alpha Ltd",
+                                "foreign_tax_id": "ALPHA-001", "country_code": "1600",
+                                "country_name": "CHINA", "address": {"street": "Rua Alpha"}},
             "itens": [
                 {"numeroItem": str(n), "codigoProduto": f"TESTE-{n}", "descricao": f"Item {n}",
                  "ncm": "84249090", "quantidade": "1", "unidade": "UN", "valorProduto": "80.50"}
@@ -404,3 +407,62 @@ def test_unavailable_item_rule_never_silently_falls_back(shared_ncm, tax_rule_ap
     state = read()
     assert state["items"][0]["status"] == "inactive_tax_rule"
     assert [r["id"] for r in state["rule_options_by_ncm"]["84249090"]] == [auto["id"]]
+
+
+def test_pr_documents_preview_apply_and_undo(shared_ncm, tax_rule_api):
+    _, manual, read, save = shared_ncm
+    assert save(tax_rule_id=manual["id"]).status_code == 200
+    state = read()
+    http, headers = tax_rule_api["http"], tax_rule_api["headers"]
+    url = f'/import-processes/{state["process_id"]}/nfe-document-plan'
+    query = {"duimp_snapshot_id": state["snapshot_id"]}
+    plan = http.post(url, headers=headers, json={**query, "additional_costs": {"thc": "0.12"}})
+    assert plan.status_code == 201, plan.get_json()
+    generate = http.post(url + "/generate-drafts", headers=headers,
+                         json={**query, "series": "1", "environment": "production"})
+    assert generate.status_code == 201, generate.get_json()
+    draft_url = "/nfe-drafts/" + generate.get_json()["created_draft_ids"][0]
+
+    def get():
+        return http.get(draft_url, headers=headers).get_json()["draft"]
+
+    def patch(**data):
+        return http.patch(draft_url, headers=headers, json=data)
+
+    draft = get()
+    original = draft["fiscal_payload"]["totals"]
+    # Centavo de THC da máquina suspensa para a última peça tributada.
+    reference = dict(duimp="26BR00009999991", cif="966.00", base="1200.12", icms="214.50",
+                     invoice="1180.62", items=[
+                         dict(number=str(n), ncm="84249090", cif="80.50",
+                              base="100.00" if n == 1 else "100.02" if n == 12 else "100.01",
+                              icms="0.00" if n == 1 else "19.50")
+                         for n in reversed(range(1, 13))
+                     ])
+    command = dict(reference=reference, updated_at=draft["updated_at"], reason="Resumo do estado e guia.")
+    for wrong in ({"duimp": "26BR00009999992"}, {"invoice": "1180.61"}, {"icms": "214.49"},
+                  {"items": reference["items"][1:]}, {"items": reference["items"] * 2}):
+        invalid = {**command, "reference": {**reference, **wrong}, "action": "apply"}
+        assert patch(pr_reconciliation=invalid).status_code == 400
+    preview = patch(pr_reconciliation=dict(command, action="preview"))
+    assert preview.status_code == 200, preview.get_json()
+    assert preview.get_json()["draft"]["fiscal_payload"]["pr_reconciliation"]["thc_moved"] == "0.01"
+    assert get() == draft
+    apply = patch(pr_reconciliation=dict(command, action="apply"))
+    assert apply.status_code == 200, apply.get_json()
+    result = get()["fiscal_payload"]
+    assert result["items"][0]["other_value"] == "0.00"
+    assert result["items"][-1]["other_value"] == "0.02"
+    assert result["totals"]["icms_value"] == "214.50"
+    assert result["audit_trail"][-1]["reason"] == command["reason"]
+    assert patch(pr_reconciliation=dict(command, action="apply")).status_code == 400
+    assert patch(additional_costs={"thc": "0.13"}).status_code == 400
+    assert patch(additional_costs={"thc": "0.12"}, document={"print_type": "2"}).status_code == 200
+    assert get()["fiscal_payload"]["totals"] == result["totals"]
+    undo = patch(pr_reconciliation=dict(action="undo", updated_at=get()["updated_at"],
+                                        reason="Retomar o rateio original."))
+    assert undo.status_code == 200, undo.get_json()
+    restored = get()["fiscal_payload"]
+    assert restored["totals"] == original
+    assert "pr_reconciliation" not in restored
+    assert restored["document"]["print_type"] == "2"

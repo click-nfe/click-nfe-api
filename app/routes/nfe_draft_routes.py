@@ -230,14 +230,19 @@ def update_nfe_draft(draft_id: str):
     draft = (
         service.nfe_draft_query_for_current_user()
         .filter_by(id=draft_uuid)
+        .with_for_update()
         .first_or_404()
     )
 
     try:
         payload = UpdateNfeDraftSchema().load(json_payload())
         detail = service.update_draft_metadata(draft, payload)
-        db.session.commit()
-        return jsonify(
+        preview = payload.get("pr_reconciliation", {}).get("action") == "preview"
+        if preview:
+            db.session.refresh(draft)
+        else:
+            db.session.commit()
+        response = jsonify(
             {
                 "draft": nfe_draft_schema.dump(detail["draft"]),
                 "items": nfe_draft_item_schema.dump(
@@ -247,6 +252,9 @@ def update_nfe_draft(draft_id: str):
                 "requires_new_xml": detail["requires_new_xml"],
             }
         )
+        if preview:
+            db.session.rollback()
+        return response
     except ValidationError as exc:
         db.session.rollback()
         return validation_error_response(exc)
