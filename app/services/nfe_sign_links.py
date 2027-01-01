@@ -151,17 +151,23 @@ def complete(service, draft, xml, row, payload):
     except (ValueError, UnsupportedAlgorithm, x509.DuplicateExtension) as exc:
         raise ValueError("Confira o e-CNPJ do emitente, a vigência e a cadeia ICP-Brasil.") from exc
     service.ensure_authorization_ready(draft)
+    signed = assemble_verified_xml(xml, cert, value, service.xsd_validator)
+    if row.expires_at <= datetime.utcnow():
+        raise InvalidInvitation(INVALID)
+    service.record_link_signature(draft, xml, row, signed, fingerprint)
+
+
+def assemble_verified_xml(xml, cert, value, validator):
+    """Verify the proof on the server's document. Certificate policy belongs to the caller."""
     root, canonical = signing_input(xml)
     signer = NfeXmlSigner()
     signature = signer._signature_element(
-        root, identifier="NFe"+row.access_key,
+        root, identifier="NFe"+xml.access_key,
         digest_value=base64.b64encode(hashlib.sha1(canonical).digest()).decode(), certificate=cert,
     )
     signature.find(f"{{{signer.DS_NS}}}SignatureValue").text = base64.b64encode(value).decode()
     signed = etree.tostring(root, encoding="UTF-8", xml_declaration=True).decode()
-    signer.verify(signed, expected_cnpj=row.access_key[6:20])
-    if not service.xsd_validator.validate(signed, allow_unsigned=False).is_valid:
+    signer.verify(signed, expected_cnpj=xml.access_key[6:20])
+    if not validator.validate(signed, allow_unsigned=False).is_valid:
         raise ValueError("O XML assinado não foi aprovado no XSD.")
-    if row.expires_at <= datetime.utcnow():
-        raise InvalidInvitation(INVALID)
-    service.record_link_signature(draft, xml, row, signed, fingerprint)
+    return signed
