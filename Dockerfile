@@ -44,6 +44,7 @@ FROM runtime AS test
 USER root
 COPY --chown=clicknfe:clicknfe requirements.txt requirements-dev.txt pytest.ini ./
 COPY --chown=clicknfe:clicknfe tests ./tests
+COPY --chown=clicknfe:clicknfe ops/click_icp.py ./ops/
 RUN pip install --no-cache-dir -r requirements-dev.txt
 USER clicknfe
 

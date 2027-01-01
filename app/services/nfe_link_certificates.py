@@ -1,4 +1,4 @@
-"""Only operator-provisioned CA/CRL files. Never resolve URLs from an uploaded certificate."""
+"""Only operator-provisioned trust. Never resolve URLs from an uploaded certificate."""
 import re
 from pathlib import Path
 
@@ -20,7 +20,28 @@ def trust_directory():
     return None
 
 
+def trust_ready():
+    if not current_app.config.get("NFE_SIGN_LINK_TRUST_BUCKET"):
+        return bool(trust_directory())
+    try:
+        from app.services.icp_storage import managed_verifier
+        managed_verifier(current_app)
+        return True
+    except Exception as exc:
+        current_app.logger.warning("ICP indisponível: %s", type(exc).__name__)
+        return False
+
+
 def verify_chain(cert):
+    if current_app.config.get("NFE_SIGN_LINK_TRUST_BUCKET"):
+        try:
+            from app.services.icp_storage import managed_verifier
+            managed_verifier(current_app).verify(cert)
+        except Exception as exc:
+            raise FiscalCertificateError(
+                "Não foi possível validar a cadeia, a vigência ou a revogação do A1."
+            ) from exc
+        return
     directory = trust_directory()
     if not directory:
         raise FiscalCertificateError("Cadeia ICP-Brasil e listas de revogação indisponíveis.")

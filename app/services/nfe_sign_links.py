@@ -16,7 +16,7 @@ from app.extensions import db
 from app.models.import_process import NfeXmlVersion
 from app.models.nfe_issuance import NfeIssuance, NfeSignLink
 from app.services.import_process import ImportNfeService
-from app.services.nfe_link_certificates import validate_leaf, trust_directory
+from app.services.nfe_link_certificates import validate_leaf, trust_ready
 from app.services.nfe_sefaz import signed_identity, check_technical_contact
 from app.services.nfe_xml_signer import NfeXmlSigner
 from app.services.nfe_xsd_validator import NfeXsdValidator
@@ -29,7 +29,7 @@ class InvalidInvitation(ValueError):
 
 
 def enabled():
-    return current_app.config.get("NFE_SIGN_LINK_ENABLED") is True and bool(trust_directory())
+    return current_app.config.get("NFE_SIGN_LINK_ENABLED") is True and trust_ready()
 
 
 def digest(value):
