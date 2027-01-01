@@ -4,7 +4,7 @@
 
 1. Integrar a API e conferir o job de migração Alembic (926a851ec5d4, depois de d635e04971ad). Depois publicar o painel. Antes de integrar também o PR de créditos #82, que parte da mesma revisão, atualizar a dependência da migração dele se ainda não foi aplicada, ou preparar revisão de merge caso as duas já tenham sido aplicadas. Deve haver apenas uma head.
 2. Manter NFE_SIGN_LINK_ENABLED e NFE_SIGN_LINK_TRANSMIT como false. O fluxo de A1 cadastrado continua separado. O recurso não cria credenciais no cadastro, não gera número, não autoriza documentos e não habilita novas UFs.
-3. Em ambiente isolado, montar um diretório somente leitura indicado por NFE_SIGN_LINK_TRUST_DIR com roots.pem (somente ACs raiz ICP-Brasil confiáveis), intermediates.pem (cadeias das ACs dos emitentes e do transmissor) e crls.pem (LCRs PEM concatenadas, inclusive das ACs intermediárias). Não usar o pacote de TLS dos servidores SEFAZ como raiz de assinaturas. Provisionar a partir do [ITI](https://www.gov.br/iti/pt-br/assuntos/repositorio) e das ACs, com revisão da origem, atualização periódica antes de nextUpdate e substituição atômica do conjunto. Não há consulta de URLs enviadas pelo cliente. Sem LCR válida para a cadeia a assinatura falha.
+3. Preparar o [job e o bucket de LCRs](icp-lcr.md). Em ambiente isolado, configurar NFE_SIGN_LINK_TRUST_BUCKET para a cadeia atendida e não definir NFE_SIGN_LINK_TRUST_DIR simultaneamente. A instalação do job não ativa nenhum dos fluxos na API. Para testes locais isolados continua disponível o diretório somente leitura NFE_SIGN_LINK_TRUST_DIR com roots.pem, intermediates.pem e crls.pem, sob responsabilidade de quem o provisionou. Não usar os certificados TLS dos servidores SEFAZ como raízes de assinatura.
 4. Ativar NFE_SIGN_LINK_ENABLED=true no ambiente de teste. Manter NFE_SIGN_LINK_TRANSMIT=false. Mesmo sem o transmissor, concluir uma assinatura fecha a nota para edição. Use dados fictícios até homologar. Não cadastrar o e-CPF do fundador nem usar o certificado do transmissor como A1 de cliente.
 
 ## Uso
@@ -24,7 +24,7 @@ Usar certificado ICP-Brasil com autenticação de cliente. [Manual da NF-e, 4.2.
 | NFE_SIGN_LINK_SENDER_CNPJ | 14 dígitos do titular exato do transmissor |
 | NFE_SIGN_LINK_SENDER_PFX | Caminho absoluto do arquivo binário PKCS#12 montado, ex. /secrets/click-a1/cert.pfx |
 | NFE_SIGN_LINK_SENDER_PASSWORD | Caminho absoluto de outro arquivo com a senha exata, sem quebra de linha, ex. /secrets/click-pass/password |
-| NFE_SIGN_LINK_TRUST_DIR | Diretório com os três arquivos públicos definidos acima |
+| NFE_SIGN_LINK_TRUST_BUCKET | Nome simples do bucket ICP se ambas as cadeias forem atendidas. Alternativa manual: somente NFE_SIGN_LINK_TRUST_DIR, sem configurar o bucket. |
 | NFE_SIGN_LINK_TRANSMIT | false até concluir o ensaio com dois certificados distintos |
 
 Usar versões específicas de [segredos montados no Cloud Run](https://docs.cloud.google.com/run/docs/configuring/services/secrets). Não colocar arquivo, chave ou senha em variáveis, terminal, Git ou logs. Os caminhos são distintos. Conferir a identidade e o acesso da conta de execução de cada serviço/job.
