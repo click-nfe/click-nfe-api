@@ -18,6 +18,8 @@ Fontes do perfil em `app/services/icp_trust.py`: [ITI — raiz e LCR](https://ww
 python3 click_icp.py plano
 python3 click_icp.py instalar
 python3 click_icp.py status
+# Após status saudável, testar a leitura com a identidade da API:
+python3 click_icp.py testar
 ```
 
 O instalador provisiona em southamerica-east1:
@@ -28,6 +30,14 @@ O instalador provisiona em southamerica-east1:
 - Depois do primeiro sucesso e da constatação do objeto publicado, [Cloud Scheduler](https://docs.cloud.google.com/run/docs/execute/jobs-on-schedule) click-icp-30min, minutos 00 e 30 UTC, chamada OAuth ao endpoint do job.
 
 A primeira configuração de IAM pode demorar para propagar. Corrigir a causa indicada no Console e repetir instalar. A instalação nunca apaga recursos automaticamente. Se a atualização de um job já agendado falhar, o agendamento anterior não é removido. Para aplicar versões novas do atualizador, repetir instalar após o deploy. Se a agenda estava pausada, conferir o estado e usar retomar quando apropriado.
+
+## Retomar a primeira instalação e testar a leitura
+
+Se a versão anterior parou em `gcloud run jobs describe` e o Cloud Shell informou `Cannot find job [click-icp-lcr]`, substitua a cópia do instalador e repita `instalar`. O job ainda precisa ser criado. Não é necessário criá-lo manualmente, apagar recursos ou ampliar permissões por essa mensagem. Erros de permissão continuam interrompendo a instalação. O ajuste usa o módulo da imagem do PR #88; não depende de nova versão da API.
+
+Depois da primeira execução, verifique `status` e aguarde os logs se necessário. Só então execute `testar`. O comando exige que a revisão ativa mantenha as opções de convites e transmissão ausentes ou desativadas. Ele cria um job temporário com nome aleatório, sem retentativa, com a imagem publicada por digest e a identidade click-nfe-runtime. A conta que executar o comando precisa poder usar essa identidade e criar, executar e remover jobs. Pode haver custo. O único comando no contêiner é `python -m app.icp_lcr status`, com o projeto e o bucket ICP. Ele não copia configurações da API nem monta segredos. O job é removido ao terminar, inclusive em caso de falha de execução.
+
+`LEITURA_ICP_OK` confirma que o leitor obteve e revalidou o conjunto publicado com essa identidade. Não configura o serviço HTTP, não valida um A1 específico e não é uma assinatura. Repetir `status` depois do próximo ciclo de 30 minutos e conferir se a hora avançou; a geração pode ser a mesma se não houve nova LCR.
 
 ## Operar
 
