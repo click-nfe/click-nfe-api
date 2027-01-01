@@ -246,6 +246,10 @@ def delete_import_process(process_id: str):
         .filter_by(id=process_uuid)
         .first_or_404()
     )
+    conflict = service.process_deletion_conflict(process)
+    if conflict:
+        db.session.rollback()
+        return jsonify(error="process_fiscal_history", message=conflict), 409
     db.session.delete(process)
     db.session.commit()
     return "", 204

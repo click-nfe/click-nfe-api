@@ -11,6 +11,7 @@ from cryptography.x509.oid import ExtendedKeyUsageOID, NameOID, ObjectIdentifier
 from lxml import etree
 
 from app.extensions import db
+from app.models.import_process import NfeDraft, NfeXmlVersion
 from app.models.nfe_issuance import FiscalCertificate, NfeIssuance, NfeSignLink
 from app.services.fiscal_certificate import CertificateMaterial
 from app.services.nfe_sefaz import SefazTransportError
@@ -102,6 +103,34 @@ def test_renew_revoke_expire_and_invalidate_after_edit(api, setup_link):
     assert review(new).status_code == 403
 
 
+def test_preserve_invited_process_and_revoke_on_archive(api, setup_link):
+    client, headers, importer = api
+    url, create, _, _ = setup_link
+    draft = NfeDraft.query.one()
+    process = f"/import-processes/{draft.import_process_id}"
+    key, number = draft.access_key, draft.number
+    access = credentials(create)
+    link_id = NfeSignLink.query.one().xml_id
+    response = client.delete(process, headers=headers)
+    assert response.status_code == 409 and "arquive" in response.json["message"]
+    assert client.post("/sign-links/review", json=access).status_code == 200
+    archived = client.post(url.removesuffix("sign-link") + "remove", headers=headers,
+                           json={"reason": "Operação interrompida antes de assinar."})
+    assert archived.status_code == 200 and archived.json["deletion_mode"] == "archived"
+    assert client.post("/sign-links/review", json=access).status_code == 403
+    assert client.delete(process, headers=headers).status_code == 409
+    db.session.expire_all()
+    assert NfeSignLink.query.one().revoked_at is not None
+    assert db.session.get(NfeXmlVersion, link_id).access_key == key
+    assert NfeDraft.query.one().number == number
+
+    clean = client.post("/import-processes", headers=headers, json={
+        "importer_id": importer, "reference_code": "SEM-CONVITE", "source": "manual",
+    })
+    assert clean.status_code == 201
+    assert client.delete(f"/import-processes/{clean.json['id']}", headers=headers).status_code == 204
+
+
 def test_client_signature_then_separate_transmitter(api, setup_link, tmp_path):
     client, headers, _ = api
     url, create, material, body = setup_link
@@ -133,6 +162,10 @@ def test_client_signature_then_separate_transmitter(api, setup_link, tmp_path):
     assert not FiscalCertificate.query.count()
     assert NfeIssuance.query.one().certificate_id is None
     assert NfeSignLink.query.one().signed_at is not None
+    process_id = NfeIssuance.query.one().import_process_id
+    assert client.delete(f"/import-processes/{process_id}", headers=headers).status_code == 409
+    assert client.post(url.removesuffix("sign-link")+"remove", headers=headers,
+                       json={"reason": "Não deve arquivar nota assinada."}).status_code == 400
     assert create().status_code == 409
 
     class Gateway:

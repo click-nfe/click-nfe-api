@@ -86,6 +86,7 @@ from app.models.nfe_issuance import (
     NfeIssuance,
     NfeIssuanceAttempt,
     NfeIssuanceEvent,
+    NfeSignLink,
 )
 from app.models.import_process import NfeNumberSequence
 
@@ -4574,7 +4575,35 @@ class ImportNfeService:
             "requires_new_xml": had_xml_versions,
         }
 
+    def process_deletion_conflict(self, process: ImportProcess) -> str | None:
+        # Both signing paths acquire the draft before the process. Never wait
+        # for a child with the parent locked: the issuance FK needs that parent.
+        children = (
+            self.nfe_draft_query_for_current_user(include_removed=True)
+            .filter_by(import_process_id=process.id)
+            .with_entities(NfeDraft.id)
+        )
+        draft_ids = {row.id for row in children.order_by(NfeDraft.id).with_for_update()}
+        parent = self.import_process_query_for_current_user().filter_by(id=process.id)
+        if parent.with_for_update().first() is None or draft_ids != {row.id for row in children}:
+            return "O processo mudou durante a exclusão. Atualize a página e confira os rascunhos."
+        if NfeIssuance.query.filter_by(
+            organization_id=self.organization_id, import_process_id=process.id
+        ).first():
+            return "Processo com histórico de emissão. Consulte a situação das notas na etapa 9."
+        if draft_ids and NfeSignLink.query.filter(
+            NfeSignLink.organization_id == self.organization_id,
+            NfeSignLink.draft_id.in_(draft_ids),
+        ).first():
+            return (
+                "Este processo tem histórico de convites de assinatura e numeração reservada. "
+                "Para desistir de uma nota não assinada, arquive o rascunho e revise a numeração. "
+                "O histórico será preservado."
+            )
+        return None
+
     def soft_delete_draft(self, draft: NfeDraft, *, reason: str) -> dict[str, Any]:
+        draft = self._lock_numbered_draft(draft.id)
         current_status = self._enum_value(draft.status)
         signed_xml_exists = NfeXmlVersion.query.filter(
             NfeXmlVersion.nfe_draft_id == draft.id,
@@ -4618,6 +4647,9 @@ class ImportNfeService:
             )
         )
         draft.fiscal_payload = fiscal_payload
+        NfeSignLink.query.filter_by(
+            organization_id=self.organization_id, draft_id=draft.id, signed_at=None, revoked_at=None
+        ).update({"revoked_at": now}, synchronize_session="fetch")
         draft.deleted_at = now
         draft.deleted_by_user_id = self.user_id
         draft.deletion_reason = reason.strip()
