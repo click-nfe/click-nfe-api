@@ -384,3 +384,26 @@ class NfeCorrection(Base):
         Index("uq_cce_active", nfe_issuance_id, sequence, unique=True,
               postgresql_where=status != "rejected", sqlite_where=status != "rejected"),
     )
+
+
+class NfeSignLink(Base):
+    """Capability for one immutable XML. Only the client signs."""
+    __tablename__ = "nfe_sign_links"
+    id = uuid_pk()
+    organization_id = Column(UUID(as_uuid=True), ForeignKey("organizations.id"), nullable=False)
+    importer_id = Column(UUID(as_uuid=True), ForeignKey("clients.id"), nullable=False)
+    draft_id = Column(UUID(as_uuid=True), ForeignKey("nfe_drafts.id"), nullable=False, index=True)
+    xml_id = Column(UUID(as_uuid=True), ForeignKey("nfe_xml_versions.id"), nullable=False)
+    created_by = Column(UUID(as_uuid=True), ForeignKey("users.id"), nullable=False)
+    issuance_id = Column(UUID(as_uuid=True), ForeignKey("nfe_issuances.id"), unique=True)
+    token_hash = Column(String(64), nullable=False, unique=True)
+    code_mac = Column(String(64), nullable=False)
+    access_key = Column(String(44), nullable=False)
+    xml_hash = Column(String(64), nullable=False)
+    signed_hash = Column(String(64))
+    sender_cnpj = Column(String(14))
+    failures = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime, nullable=False)
+    expires_at = Column(DateTime, nullable=False)
+    revoked_at = Column(DateTime)
+    signed_at = Column(DateTime)

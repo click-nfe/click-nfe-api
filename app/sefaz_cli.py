@@ -158,7 +158,7 @@ def preparar(org, cliente, origem, saida, serie, numero):
     click.echo("Cópia de homologação assinada e validada; nenhum envio realizado.")
 
 
-def _call(org, client, path, *, send):
+def _call(org, client, path, *, send, use_sender=False):
     if send and not current_app.config.get("NFE_SEFAZ_HOMOLOGATION_ENABLED"):
         raise click.ClickException("Habilite NFE_SEFAZ_HOMOLOGATION_ENABLED somente no ambiente de ensaio.")
     signed = path.read_text(encoding="utf-8")
@@ -168,6 +168,9 @@ def _call(org, client, path, *, send):
         owner, material = _credential(org, client)
         NfeXmlSigner().verify(signed, expected_cnpj=owner)
         _validate(signed)
+        if use_sender:
+            from app.services.nfe_link_certificates import sender_material
+            material = sender_material()
         service = HomologationClient.from_config(current_app.config)
         service.endpoint(uf, "authorization" if send else "protocol")
         if send:
@@ -187,17 +190,19 @@ def _call(org, client, path, *, send):
 @cli.command("enviar")
 @scoped
 @click.argument("xml", type=click.Path(exists=True, dir_okay=False, path_type=Path))
-def enviar(org, cliente, xml):
+@click.option("--transmissor-click", is_flag=True, help="Testar o e-CNPJ do transmissor em homologação.")
+def enviar(org, cliente, xml, transmissor_click=False):
     """Envia a cópia somente ao autorizador de homologação da UF."""
-    _call(org, cliente, xml, send=True)
+    _call(org, cliente, xml, send=True, use_sender=transmissor_click)
 
 
 @cli.command("consultar")
 @scoped
 @click.argument("xml", type=click.Path(exists=True, dir_okay=False, path_type=Path))
-def consultar(org, cliente, xml):
+@click.option("--transmissor-click", is_flag=True, help="Consultar com o e-CNPJ do transmissor.")
+def consultar(org, cliente, xml, transmissor_click=False):
     """Consulta a chave de teste, sem reenviar o XML."""
-    _call(org, cliente, xml, send=False)
+    _call(org, cliente, xml, send=False, use_sender=transmissor_click)
 
 
 @cli.command("catalogo")
@@ -235,6 +240,24 @@ def catalogo(uf):
                 issues.append(f"{row.uf} ({label}): {exc}")
     if issues:
         raise click.ClickException("Confira o catálogo: " + "; ".join(issues))
+
+
+@cli.command("status-transmissor")
+@click.option("--uf", required=True, type=click.Choice(sorted(NfeAccessKeyService.UF_CODE_MAP), case_sensitive=False))
+def status_transmissor(uf):
+    """Testa exclusivamente o status de homologação, sem precisar do A1 do emitente."""
+    from app.services.nfe_link_certificates import sender_material
+    state = NfeAccessKeyService.UF_CODE_MAP[uf.upper()]
+    try:
+        client = status_client(current_app.config, state, "homologacao")
+        reply = client.service_status(state, sender_material())
+    except SefazTransportError as exc:
+        raise click.ClickException(exc.status_message()) from exc
+    except ValueError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"{uf.upper()} · homologação · cStat {reply.code} · {reply.message}")
+    if reply.code != "107":
+        raise click.ClickException("Serviço não confirmado em homologação.")
 
 
 @cli.command("status")
