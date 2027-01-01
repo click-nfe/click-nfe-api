@@ -3,6 +3,7 @@ import argparse
 from datetime import datetime, timedelta, timezone
 import json
 import re
+import secrets
 import subprocess
 import tempfile
 
@@ -25,17 +26,37 @@ READER = "click-nfe-runtime" + IAM
 OBJECT = BUCKET + "/icp/serpro-rfb-v5/v1.json"
 
 
+def permission_error(detail):
+    return "permission" in detail or "forbidden" in detail or bool(re.search(r"\b403\b", detail))
+
+
+def missing_resource(args, detail):
+    # gcloud run does not always expose NOT_FOUND. Only accept its special
+    # message for the exact job being described, never for a failed deploy.
+    if permission_error(detail):
+        return False
+    if "cannot find job" in detail:
+        return (args[:4] == ("run", "jobs", "describe", JOB)
+                and f"cannot find job [{JOB}]" in detail)
+    return bool(re.search(r"\b(?:not_found|not found|does not exist|404)\b", detail))
+
+
 def gc(*args, optional=False):
     proc = subprocess.run(["gcloud", *args, "--project="+PROJECT, "--format=json", "--quiet"],
                           text=True, capture_output=True, timeout=650)
     if proc.returncode:
         detail = proc.stderr.lower()
-        if optional and any(p in detail for p in ("not_found", "not found", "does not exist", "404")):
+        if optional and missing_resource(args, detail):
             return None
         # No dump of service definitions, variables or credentials.
         kind = next((v for v in ("PERMISSION_DENIED", "NOT_FOUND", "ALREADY_EXISTS", "INVALID_ARGUMENT",
                                  "SERVICE_DISABLED", "FAILED_PRECONDITION") if v.lower() in detail), "FALHA")
-        raise SystemExit(f"{kind}: gcloud {' '.join(args[:3])}. Confira permissões e a execução no Console.")
+        if permission_error(detail):
+            kind = "PERMISSION_DENIED"
+        command = ' '.join(args[:3])
+        if args[:3] == ("run", "jobs", "execute"):
+            raise SystemExit(f"{kind}: {command} {args[3]}. Confira os logs desse job no Cloud Run.")
+        raise SystemExit(f"{kind}: gcloud {command}. Confira o recurso no Console.")
     return json.loads(proc.stdout) if proc.stdout.strip() else {}
 
 
@@ -44,7 +65,7 @@ def require(ok, message):
         raise SystemExit(message)
 
 
-def release():
+def release(*, check_links=False):
     service = gc("run", "services", "describe", SERVICE, REG)
     status = service["status"]
     ready = status["latestReadyRevisionName"]
@@ -54,7 +75,13 @@ def release():
             "Espere a conclusão do deploy da API com 100% do tráfego.")
     revision = gc("run", "revisions", "describe", ready, REG)
     require(revision["spec"].get("serviceAccountName") == READER, "Conta de execução inesperada.")
-    image = revision["spec"]["containers"][0]["image"]
+    container = revision["spec"]["containers"][0]
+    if check_links:
+        for env in container.get("env", []):
+            if env["name"] in ("NFE_SIGN_LINK_ENABLED", "NFE_SIGN_LINK_TRANSMIT"):
+                require(env.get("value", "").lower() == "false",
+                        "Confira " + env["name"] + " na revisão ativa antes do ensaio.")
+    image = container["image"]
     repo = f"{REGION}-docker.pkg.dev/{PROJECT}/click-nfe/{SERVICE}"
     digest = revision["status"]["imageDigest"].split("@")[-1]
     require(image.split("@")[0].split(":")[0] == repo and re.fullmatch("sha256:[a-f0-9]{64}", digest),
@@ -109,6 +136,8 @@ def install():
     if existing is not None:
         require(existing["metadata"].get("labels", {}).get("managed-by") == TAG,
                 "O job existente não pertence à implantação ICP.")
+    else:
+        print("Primeira instalação: o job click-icp-lcr será criado.")
     account(WRITER)
     account(INVOKER)
     configure_bucket()
@@ -149,16 +178,36 @@ def status():
     require(job.get("state") == "ENABLED" and job.get("schedule") == CRON
             and job.get("httpTarget", {}).get("oauthToken", {}).get("serviceAccountEmail") == INVOKER
             and event.get("resultado") in {"ICP_VALIDADA", "ICP_VENCIMENTO_PROXIMO"}
-            and str(event.get("geracao")) == str(obj["generation"]),
+            and event.get("geracao") in (int(obj["generation"]), str(obj["generation"])),
             "Confira o job, agendamento e logs. Após instalar, aguarde a chegada dos primeiros logs.")
     now = datetime.now(timezone.utc)
     require(datetime.fromisoformat(entries[0]["timestamp"].replace("Z", "+00:00")) > now-timedelta(minutes=75)
             and datetime.fromisoformat(event["validade_utc"]) > now, "Execução atrasada ou conjunto vencido.")
 
 
+def check_reader():
+    """Exercise the deployed image and API identity against real LCRs, without changing the API."""
+    image = release(check_links=True)
+    status()
+    name = "click-icp-leitura-" + secrets.token_hex(8)
+    print("Teste do leitor:", name, "• Job temporário, sem banco, A1 ou SEFAZ. Pode gerar custo.")
+    # Create, not deploy: a name collision must never change or delete another job.
+    gc("run", "jobs", "create", name, REG, "--image="+image, "--command=python",
+       "--args=-m,app.icp_lcr,status", "--service-account="+READER, "--labels=managed-by="+TAG,
+       "--set-env-vars=GCP_PROJECT_ID="+PROJECT+",NFE_SIGN_LINK_TRUST_BUCKET="+BUCKET[5:],
+       "--tasks=1", "--parallelism=1", "--max-retries=0",
+       "--task-timeout=120s", "--memory=1Gi", "--cpu=1")
+    try:
+        gc("run", "jobs", "execute", name, REG, "--wait")
+    finally:
+        print("Removendo job temporário:", name)
+        gc("run", "jobs", "delete", name, REG)
+    print("LEITURA_ICP_OK • A identidade da API leu e validou o conjunto. Sem assinatura ou transmissão.")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("acao", choices=["plano", "instalar", "status", "pausar", "retomar"])
+    parser.add_argument("acao", choices=["plano", "instalar", "status", "testar", "pausar", "retomar"])
     action = parser.parse_args().acao
     require(str(gc("projects", "describe", PROJECT)["projectNumber"]) == NUMBER, "Projeto incorreto.")
     print(PROJECT, REGION, BUCKET, JOB, "a cada 30 minutos")
@@ -169,6 +218,8 @@ if __name__ == "__main__":
         install()
     elif action == "status":
         status()
+    elif action == "testar":
+        check_reader()
     else:
         require(scheduler(), "Agendamento ausente.")
         gc("scheduler", "jobs", "pause" if action == "pausar" else "resume", SCHEDULE, LOC)
