@@ -117,6 +117,7 @@ class Config:
         str(DEFAULT_NFE_XSD_PATH),
     )
     NFE_SIGN_LINK_ENABLED = os.getenv("NFE_SIGN_LINK_ENABLED", "false").lower() == "true"
+    NFE_SIGN_LINK_TEST_ORG = os.getenv("NFE_SIGN_LINK_TEST_ORG", "").strip()
     NFE_SIGN_LINK_TRUST_DIR = os.getenv("NFE_SIGN_LINK_TRUST_DIR", "")
     NFE_SIGN_LINK_TRUST_BUCKET = os.getenv("NFE_SIGN_LINK_TRUST_BUCKET", "")
     NFE_SIGN_LINK_SENDER_CNPJ = os.getenv("NFE_SIGN_LINK_SENDER_CNPJ", "")

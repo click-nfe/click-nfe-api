@@ -40,6 +40,7 @@ def create_app(config_object=Config):
     migrate.init_app(app, db, compare_type=True)
 
     from .routes.sign_link_routes import sign_link_bp
+    from .routes.sign_test_routes import sign_test_bp
     from .routes.auth_routes import auth_bp
     from .routes.user_routes import user_bp
     from .routes.client_routes import client_bp
@@ -62,6 +63,7 @@ def create_app(config_object=Config):
     from .fiscal_reference_cli import fiscal_reference_cli
 
     app.register_blueprint(sign_link_bp)
+    app.register_blueprint(sign_test_bp)
     app.register_blueprint(auth_bp)
     app.register_blueprint(user_bp)
     app.register_blueprint(client_bp)

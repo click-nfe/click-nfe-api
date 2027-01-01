@@ -123,7 +123,7 @@ def render_unnumbered_danfe_preview(xml_content: str) -> bytes:
         raise DanfePreviewError("O leiaute da prévia não pôde ser gerado a partir do XML de trabalho.") from exc
 
 
-def render_danfe_preview(xml_content: str) -> bytes:
+def render_danfe_preview(xml_content: str, *, rehearsal: bool = False) -> bytes:
     """Use the authorized DANFE's renderer, without inventing a SEFAZ protocol."""
     try:
         root = etree.fromstring(
@@ -145,7 +145,7 @@ def render_danfe_preview(xml_content: str) -> bytes:
         not re.fullmatch(r"\d{44}", key)
         or ide is None
         or _value(ide, N + "mod") != "55"
-        or _value(ide, N + "tpAmb") != "1"
+        or _value(ide, N + "tpAmb") != ("2" if rehearsal else "1")
         or _value(ide, N + "tpImp") not in ("1", "2")
         or _value(ide, N + "tpEmis") != "1"
         or inf.find(N + "emit") is None
