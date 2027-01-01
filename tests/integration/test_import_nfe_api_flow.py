@@ -743,6 +743,13 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cu
         unchanged = client.get(f"/nfe-drafts/{draft_id}/sefaz", headers=headers).get_json()
         assert unchanged["status"] == "signed" and unchanged["attempts"] == after["attempts"]
         config["NFE_RESP_TEC_JSON"] = original_contact
+    # A balance check must roll back the transmission intent, including on a retry.
+    client.application.config.update(ASAAS_ENVIRONMENT="production", BILLING_ENFORCE_CREDITS=True)
+    blocked = client.post(f"/nfe-drafts/{draft_id}/sefaz/transmit", headers=headers)
+    assert blocked.status_code == 400 and "Saldo insuficiente" in blocked.get_json()["message"]
+    assert fake.posts == 0
+    assert client.get(f"/nfe-drafts/{draft_id}/sefaz", headers=headers).get_json()["status"] == "signed"
+    client.application.config["BILLING_ENFORCE_CREDITS"] = False
     outcome = client.post(f"/nfe-drafts/{draft_id}/sefaz/transmit", headers=headers)
     if direct_reply:
         assert outcome.status_code == 200 and outcome.get_json()["status"] == "authorized"

@@ -8,6 +8,7 @@ from datetime import datetime
 from sqlalchemy import update
 
 from app.extensions import db
+from app.services import billing
 from app.models.import_process import ImportProcess, ImportProcessStatus, NfeDraft, NfeDraftStatus, NfeXmlType, NfeXmlVersion
 from app.models.nfe_issuance import (
     NfeAttemptOperation, NfeAttemptStatus, NfeIssuance,
@@ -216,6 +217,7 @@ class SefazIssuanceService:
         if changed != 1:
             db.session.rollback()
             raise SefazConfigurationError("Outra transmissão já foi iniciada. Consulte a situação.")
+        billing.reserve(issuance, xml.xml_content)
         self._attempt(issuance, NfeAttemptOperation.AUTHORIZATION.value, xml=xml)
         db.session.add(NfeIssuanceEvent(
             nfe_issuance_id=issuance.id, previous_status="signed",
@@ -336,4 +338,5 @@ class SefazIssuanceService:
             process = db.session.get(ImportProcess, draft.import_process_id)
             if process:
                 process.status, process.updated_at = ImportProcessStatus.REJECTED.value, datetime.utcnow()
+        billing.settle(issuance)
         db.session.commit()
