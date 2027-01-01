@@ -4955,6 +4955,8 @@ class ImportNfeService:
                 raise ValueError(
                     "O XML já foi assinado com outro certificado."
                 )
+            if not existing_issuance.certificate_id:
+                raise ValueError("Esta versão já foi assinada por link.")
             certificate = self.certificate_registry.get(
                 existing_issuance.certificate_id,
                 client_id=draft.importer_id,
@@ -5034,30 +5036,51 @@ class ImportNfeService:
             certificate,
             signature_result.certificate,
         )
+        return self._record_signature(
+            draft, xml_version, issuance, attempt, signature_result.signed_xml,
+            certificate.certificate_fingerprint_sha256, certificate=certificate, repair=repair,
+        )
+
+    def record_link_signature(self, draft, xml_version, link, signed_xml, fingerprint):
+        issuance = self._issuance_for_signature(
+            draft=draft, xml_version=xml_version, certificate=None, link_id=link.id,
+        )
+        attempt = self._start_signature_attempt(issuance=issuance, xml_version=xml_version)
+        link.issuance_id = issuance.id
+        link.signed_at = datetime.utcnow()
+        link.signed_hash = hashlib.sha256(signed_xml.encode()).hexdigest()
+        return self._record_signature(
+            draft, xml_version, issuance, attempt, signed_xml, fingerprint, link=link,
+        )
+
+    def _record_signature(self, draft, xml_version, issuance, attempt, signed_xml, fingerprint,
+                          *, certificate=None, repair=None, link=None):
+        signed_hash = hashlib.sha256(signed_xml.encode()).hexdigest()
+        unsigned_hash = hashlib.sha256(xml_version.xml_content.encode()).hexdigest()
         now = datetime.utcnow()
         signed_version = NfeXmlVersion(
             nfe_draft_id=draft.id,
             version_number=xml_version.version_number,
             xml_type=NfeXmlType.SIGNED.value,
-            xml_content=signature_result.signed_xml,
+            xml_content=signed_xml,
             xsd_valid=True,
             xsd_errors=[],
             access_key=draft.access_key,
-            generated_by_user_id=self.user_id,
+            generated_by_user_id=None if link else self.user_id,
             generated_at=now,
         )
         db.session.add(signed_version)
         db.session.flush()
 
         previous_status = issuance.status
-        issuance.certificate_id = certificate.id
+        issuance.certificate_id = certificate.id if certificate else None
         issuance.status = "signed"
         issuance.last_error_code = None
         issuance.last_error_message = None
         issuance.updated_at = now
 
         attempt.status = NfeAttemptStatus.SUCCEEDED.value
-        attempt.response_checksum = signature_result.signed_checksum_sha256
+        attempt.response_checksum = signed_hash
         attempt.response_code = "signed"
         attempt.response_message = "XML assinado e validado no XSD oficial."
         attempt.finished_at = now
@@ -5069,22 +5092,17 @@ class ImportNfeService:
             ),
             current_status="signed",
             reason=("Correção da assinatura C14N sem alteração fiscal."
-                    if repair else "Assinatura XMLDSig concluída."),
+                    if repair else "Assinatura pelo cliente via link." if link else "Assinatura XMLDSig concluída."),
             event_metadata={
+                **({"sign_link_id": str(link.id), "requested_by": str(link.created_by)} if link else {}),
                 **({"signature_repair": repair} if repair else {}),
                 "unsigned_xml_version_id": str(xml_version.id),
                 "signed_xml_version_id": str(signed_version.id),
-                "certificate_fingerprint_sha256": (
-                    certificate.certificate_fingerprint_sha256
-                ),
-                "unsigned_checksum_sha256": (
-                    signature_result.unsigned_checksum_sha256
-                ),
-                "signed_checksum_sha256": (
-                    signature_result.signed_checksum_sha256
-                ),
+                "certificate_fingerprint_sha256": fingerprint,
+                "unsigned_checksum_sha256": unsigned_hash,
+                "signed_checksum_sha256": signed_hash,
             },
-            actor_user_id=self.user_id,
+            actor_user_id=None if link else self.user_id,
             created_at=now,
         )
         db.session.add(event)
@@ -5114,17 +5132,19 @@ class ImportNfeService:
         draft: NfeDraft,
         xml_version: NfeXmlVersion,
         certificate,
+        link_id=None,
     ) -> NfeIssuance:
+        identity = str(certificate.id) if certificate else f"link:{link_id}"
         payload = {
             "draft_id": str(draft.id),
             "unsigned_xml_version_id": str(xml_version.id),
             "unsigned_checksum_sha256": hashlib.sha256(
                 xml_version.xml_content.encode("utf-8")
             ).hexdigest(),
-            "certificate_id": str(certificate.id),
+            "certificate_id": identity,
         }
         idempotency_key = (
-            f"sign:{draft.id}:{xml_version.id}:{certificate.id}"
+            f"sign:{draft.id}:{xml_version.id}:{identity}"
         )
         request_hash = NfeIdempotency.request_hash(payload)
         issuance = NfeIssuance.query.filter(
@@ -5144,7 +5164,7 @@ class ImportNfeService:
             import_process_id=draft.import_process_id,
             nfe_draft_id=draft.id,
             importer_id=draft.importer_id,
-            certificate_id=certificate.id,
+            certificate_id=certificate.id if certificate else None,
             environment=draft.environment,
             status="xsd_validated",
             model=getattr(draft.model, "value", draft.model),

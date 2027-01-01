@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
+
+from cryptography import x509
+from flask import current_app
 from datetime import datetime
 
 from sqlalchemy import update
@@ -10,10 +14,11 @@ from sqlalchemy import update
 from app.extensions import db
 from app.models.import_process import ImportProcess, ImportProcessStatus, NfeDraft, NfeDraftStatus, NfeXmlType, NfeXmlVersion
 from app.models.nfe_issuance import (
-    NfeAttemptOperation, NfeAttemptStatus, NfeIssuance,
+    NfeAttemptOperation, NfeAttemptStatus, NfeIssuance, NfeSignLink,
     NfeIssuanceAttempt, NfeIssuanceEvent, NfeProtocol, NfeProtocolType,
 )
 from app.services.fiscal_certificate import A1CertificateInspector
+from app.services.nfe_link_certificates import sender_ready, sender_material, validate_leaf
 from app.services.nfe_technical_contact import TechnicalContactError, fields as technical_fields
 from app.services.nfe_sefaz import (
     SefazClient, SefazConfigurationError, SefazReply, SefazTransportError,
@@ -57,6 +62,26 @@ class SefazIssuanceService:
             organization_id=draft.organization_id, nfe_draft_id=draft.id,
         ).first()
 
+    @staticmethod
+    def _link_block(issuance):
+        if issuance.certificate_id:
+            return None
+        if not sender_ready():
+            return "Assinada pelo cliente. Aguardando configuração do e-CNPJ do transmissor."
+        if not current_app.config.get("NFE_SIGN_LINK_TRANSMIT"):
+            return "Assinada pelo cliente. Aguardando liberação da transmissão por link."
+        return None
+
+    @staticmethod
+    def _link(issuance):
+        link = NfeSignLink.query.filter_by(
+            issuance_id=issuance.id, draft_id=issuance.nfe_draft_id, access_key=issuance.access_key,
+            organization_id=issuance.organization_id, importer_id=issuance.importer_id,
+        ).first()
+        if not link or not link.signed_at or link.revoked_at:
+            raise SefazConfigurationError("Assinatura externa sem vínculo confirmado.")
+        return link
+
     def status(self, draft):
         issuance = self._issuance(draft)
         if not issuance:
@@ -70,7 +95,9 @@ class SefazIssuanceService:
             NfeAttemptOperation.AUTHORIZATION, NfeAttemptOperation.RECEIPT_QUERY,
             NfeAttemptOperation.PROTOCOL_QUERY,
         }), None)
-        reason = self._blocked_reason(draft, (issuance.access_key or "")[:2]) if issuance.status == "signed" else None
+        reason = None
+        if issuance.status == "signed":
+            reason = self._link_block(issuance) or self._blocked_reason(draft, (issuance.access_key or "")[:2])
         return {
             "id": str(issuance.id), "status": issuance.status,
             "enabled": self.enabled if issuance.status in {"processing", "submitted", "submission_pending"} else issuance.status == "signed" and reason is None,
@@ -120,6 +147,11 @@ class SefazIssuanceService:
         return None
 
     def _material(self, issuance):
+        if not issuance.certificate_id:
+            link = self._link(issuance)
+            if not link.sender_cnpj:
+                raise SefazConfigurationError("CNPJ do transmissor original não registrado.")
+            return sender_material(link.sender_cnpj)
         cert = issuance.certificate
         if not cert or cert.client_id != issuance.importer_id or cert.organization_id != issuance.organization_id:
             raise SefazConfigurationError("Certificado da emissão não está disponível.")
@@ -167,20 +199,32 @@ class SefazIssuanceService:
         ))
 
     def _preflight(self, draft, issuance, xml):
-        if not issuance.certificate_id or issuance.importer_id != draft.importer_id:
-            raise SefazConfigurationError("Certificado da emissão não está disponível.")
-        cert = self.drafts.certificate_registry.active_for(
-            client_id=draft.importer_id,
-            environment=str(getattr(draft.environment, "value", draft.environment)),
-            certificate_id=issuance.certificate_id,
-        )
-        self.drafts.xml_signer.verify(xml.xml_content, expected_cnpj=cert.issuer_cnpj)
+        if issuance.importer_id != draft.importer_id:
+            raise SefazConfigurationError("Emitente da assinatura incompatível.")
+        if issuance.certificate_id:
+            cert = self.drafts.certificate_registry.active_for(
+                client_id=draft.importer_id,
+                environment=str(getattr(draft.environment, "value", draft.environment)),
+                certificate_id=issuance.certificate_id,
+            )
+            owner = cert.issuer_cnpj
+        else:
+            link = self._link(issuance)
+            if link.signed_hash != hashlib.sha256(xml.xml_content.encode()).hexdigest():
+                raise SefazConfigurationError("XML diferente da versão assinada pelo cliente.")
+            owner = issuance.access_key[6:20]
+            signer = self.drafts.xml_signer
+            node = signer._parse(xml.xml_content).find(f".//{{{signer.DS_NS}}}X509Certificate")
+            validate_leaf(x509.load_der_x509_certificate(base64.b64decode(node.text, validate=True)), owner)
+        self.drafts.xml_signer.verify(xml.xml_content, expected_cnpj=owner)
         if not self.drafts.xsd_validator.validate(xml.xml_content, allow_unsigned=False).is_valid:
             raise SefazConfigurationError("O XML assinado não passou na validação XSD atual.")
         check_signed_icms(xml.xml_content)
         check_signed_payments(xml.xml_content)
+        if not issuance.certificate_id:
+            return sender_material()
         material = self._material(issuance)
-        A1CertificateInspector().load(material, expected_cnpj=cert.issuer_cnpj)
+        A1CertificateInspector().load(material, expected_cnpj=owner)
         return material
 
     def check_connection(self, draft, environment, config):
@@ -202,7 +246,7 @@ class SefazIssuanceService:
             raise SefazConfigurationError("A emissão não está assinada ou já teve uma tentativa de transmissão. Consulte a situação.")
         xml, key, state = self._signed(draft, issuance)
         require_supported_state(state)
-        reason = self._blocked_reason(draft, state)
+        reason = self._link_block(issuance) or self._blocked_reason(draft, state)
         if reason:
             raise SefazConfigurationError(reason)
         check_technical_contact(xml.xml_content, state, key)
@@ -216,6 +260,8 @@ class SefazIssuanceService:
         if changed != 1:
             db.session.rollback()
             raise SefazConfigurationError("Outra transmissão já foi iniciada. Consulte a situação.")
+        if not issuance.certificate_id:
+            self._link(issuance).sender_cnpj = current_app.config["NFE_SIGN_LINK_SENDER_CNPJ"]
         self._attempt(issuance, NfeAttemptOperation.AUTHORIZATION.value, xml=xml)
         db.session.add(NfeIssuanceEvent(
             nfe_issuance_id=issuance.id, previous_status="signed",

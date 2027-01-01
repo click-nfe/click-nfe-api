@@ -166,18 +166,7 @@ def test_duimp_fetch_failure_retains_diagnostic_after_rollback(
         assert log.response_payload is None
 
 
-@pytest.mark.parametrize("holder", ["00000000000191", "00000000000272"])
-@pytest.mark.parametrize(
-    "uf, cuf, direct_reply, crt",
-    [
-        ("SP", "35", False, "3"), ("SP", "35", True, "3"),
-        ("SC", "42", True, "3"), ("PR", "41", True, "3"),
-        ("PR", "41", True, "1"),
-    ],
-    ids=["sp-timeout-consulta", "sp-autorizacao-sincrona", "sc-autorizacao-sincrona",
-         "pr-autorizacao-sincrona", "pr-simples"],
-)
-def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cuf, direct_reply, crt, monkeypatch, caplog):
+def prepare_unsigned_nfe(api, uf, crt):
     client, headers, importer_id = api
     client.application.config["NFE_RESP_TEC_JSON"] = (
         '{"cnpj":"11222333000181","contato":"Teste","email":"dev@example.org","fone":"4130000000",'
@@ -455,6 +444,23 @@ def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cu
     assert replacement_xsd_response.status_code == 200
     assert replacement_xsd_response.get_json()["xsd_valid"] is True
 
+    return draft_id, process_id, xml_body, xml_version_id, original_xml_version_id, url
+
+
+@pytest.mark.parametrize("holder", ["00000000000191", "00000000000272"])
+@pytest.mark.parametrize(
+    "uf, cuf, direct_reply, crt",
+    [
+        ("SP", "35", False, "3"), ("SP", "35", True, "3"),
+        ("SC", "42", True, "3"), ("PR", "41", True, "3"),
+        ("PR", "41", True, "1"),
+    ],
+    ids=["sp-timeout-consulta", "sp-autorizacao-sincrona", "sc-autorizacao-sincrona",
+         "pr-autorizacao-sincrona", "pr-simples"],
+)
+def test_api_flow_from_manual_duimp_snapshot_to_unsigned_xml(api, holder, uf, cuf, direct_reply, crt, monkeypatch, caplog):
+    client, headers, importer_id = api
+    draft_id, process_id, xml_body, xml_version_id, original_xml_version_id, url = prepare_unsigned_nfe(api, uf, crt)
     client.application.config["NFE_CERTIFICATE_VAULT"] = StaticCertificateVault(
         certificate_material(holder)
     )

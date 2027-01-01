@@ -116,6 +116,12 @@ class Config:
         "NFE_XSD_PATH",
         str(DEFAULT_NFE_XSD_PATH),
     )
+    NFE_SIGN_LINK_ENABLED = os.getenv("NFE_SIGN_LINK_ENABLED", "false").lower() == "true"
+    NFE_SIGN_LINK_TRUST_DIR = os.getenv("NFE_SIGN_LINK_TRUST_DIR", "")
+    NFE_SIGN_LINK_SENDER_CNPJ = os.getenv("NFE_SIGN_LINK_SENDER_CNPJ", "")
+    NFE_SIGN_LINK_SENDER_PFX = os.getenv("NFE_SIGN_LINK_SENDER_PFX", "")
+    NFE_SIGN_LINK_SENDER_PASSWORD = os.getenv("NFE_SIGN_LINK_SENDER_PASSWORD", "")
+    NFE_SIGN_LINK_TRANSMIT = os.getenv("NFE_SIGN_LINK_TRANSMIT", "false").lower() == "true"
     NFE_RESP_TEC_JSON = os.getenv("NFE_RESP_TEC_JSON", "")
     NFE_SEFAZ_TRANSMISSION_ENABLED = os.getenv("NFE_SEFAZ_TRANSMISSION_ENABLED", "false").lower() == "true"
     NFE_SEFAZ_PILOT_IMPORTER_IDS = os.getenv("NFE_SEFAZ_PILOT_IMPORTER_IDS", "")
