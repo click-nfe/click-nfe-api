@@ -1,3 +1,4 @@
+import base64
 from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
@@ -116,6 +117,29 @@ def test_refresh_and_reader_reject_revoked_and_expired(pki, chain, monkeypatch):
         with pytest.raises(FiscalCertificateError):
             verify_chain(pki.cert)
         assert chain.generation == 2
+
+
+def test_admin_summary_matches_verified_generation_and_never_outlives_it(pki, chain, monkeypatch):
+    app = Flask(__name__)
+    app.config.update(NFE_SIGN_LINK_TRUST_BUCKET="test")
+    storage.publish(chain, pki.bundle)
+    assert storage.public_summary(app) is None
+    storage.managed_verifier(app)
+    summary = storage.public_summary(app)
+    assert summary["generation"] == "1" and len(summary["lists"]) == 3
+    assert base64.b64decode(summary["issuer_der"]) == pki.bundle.authorities[-1].public_bytes(serialization.Encoding.DER)
+    assert summary["lists"][-1]["name"] == "Emissora"
+    assert summary["lists"][-1]["records"] == 0
+    assert set(summary["lists"][-1]) == {"name", "issued_at", "next_update", "records"}
+    new = replace(pki.bundle, crls=(*pki.bundle.crls[:2], pki.crl(2, 11, revoked=pki.cert)))
+    storage.publish(chain, new)
+    monkeypatch.setattr(storage, "monotonic", lambda: 1e12)
+    assert storage.public_summary(app) is None
+    storage.managed_verifier(app)
+    assert storage.public_summary(app)["generation"] == "2"
+    assert storage.public_summary(app)["lists"][-1]["records"] == 1
+    monkeypatch.setattr(storage, "now", lambda: pki.bundle.expires)
+    assert storage.public_summary(app) is None
 
 
 @pytest.mark.parametrize("options", [

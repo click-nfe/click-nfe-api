@@ -1,4 +1,4 @@
-from flask import Blueprint, Response, g, jsonify, request
+from flask import Blueprint, Response, current_app, g, jsonify, request
 from sqlalchemy.exc import IntegrityError
 
 from app.auth import admin_required
@@ -6,6 +6,7 @@ from app.extensions import db
 from app.models.sign_test import SignTest
 from app.routes.sign_link_routes import body, no_store
 from app.services import nfe_sign_links as links, sign_test as lab
+from app.services.icp_storage import public_summary
 from app.services.nfe_danfe_preview import render_danfe_preview
 from app.services.nfe_xsd_validator import NfeXsdConfigurationError
 
@@ -25,7 +26,10 @@ def manage():
         return jsonify(enabled=False), 200 if request.method == "GET" else 403
     query = SignTest.query.filter_by(created_by=user.id, organization_id=user.organization_id)
     if request.method == "GET":
-        return jsonify(enabled=True, invite=lab.state(query.first()), icp_ready=lab.icp_available())
+        row = lab.state(query.first())
+        ready = lab.icp_available()
+        return jsonify(enabled=True, invite=row, icp_ready=ready,
+                       icp=public_summary(current_app) if ready else None)
     try:
         data = body()
         row = query.with_for_update().first()

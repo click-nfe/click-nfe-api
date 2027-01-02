@@ -22,6 +22,23 @@ gcloud run services update click-nfe-api \
 3. Usar o código e conferir prévias do DANFE e XML, UF PR, série 77, nº 1, R$ 100,00, tpAmb=2. A assinatura usa um PKCS#12 fictício gerado e aberto no navegador. O teste não pede A1 nem senha. A API só aceita a amostra do convite e o perfil de certificado temporário de teste. Não há envio à SEFAZ, inclusive em homologação.
 4. Confirmar “Teste concluído” e “Assinatura verificada” no painel. Baixar o XML assinado e encerrar o teste para apagar o registro. O prazo de 30 minutos invalida o acesso do convidado, mas não apaga por si só o resultado do operador. Revogar interrompe um convite pendente.
 
+## Identificar a certificadora do piloto
+
+Com o ensaio já ativado, a seção **Conferir a certificadora do piloto** é apresentada apenas aos administradores da organização de teste. O painel recebe da API o certificado público da AC emissora e as datas das listas do mesmo conjunto validado, sem números de série de titulares. A geração identifica a versão publicada no bucket: uma nova execução com listas idênticas pode conservar a mesma geração.
+
+- Use somente a cópia pública X.509 RSA da empresa, em .cer ou .crt (DER ou PEM, até 32 KB). Exporte sem a chave privada. Não peça arquivo .pfx/.p12 nem senha. Os dados do arquivo selecionado são tratados localmente no navegador e não são enviados à API.
+- A triagem compara a vigência pela hora do dispositivo, a emissora e a assinatura do certificado com a AC do perfil. Se outra emissora aparecer, encaminhe à equipe apenas o nome em “Emitido por”. É preciso homologar a cadeia correspondente antes de usar esse perfil.
+- Um resultado compatível não valida a revogação individual, o vínculo do CNPJ nem a posse da chave. Não habilita o fluxo de produção, não testa o A1 real e não assina documentos.
+- A data de emissão da LCR é da autoridade certificadora. Para confirmar o disparo, cruze os registros do Scheduler com os resultados de atualização do Cloud Run. Comando somente de leitura para os últimos ciclos:
+
+```bash
+gcloud logging read '(resource.type="cloud_scheduler_job" AND resource.labels.job_id="click-icp-30min" AND resource.labels.location="southamerica-east1") OR (resource.type="cloud_run_job" AND resource.labels.job_name="click-icp-lcr" AND resource.labels.location="southamerica-east1" AND jsonPayload.acao="refresh")' \
+  --project=click-nfe-project --freshness=3h --order=desc --limit=24 \
+  --format='table(timestamp,resource.type,severity,httpRequest.status,jsonPayload.status,jsonPayload.resultado,jsonPayload.alterado,jsonPayload.geracao)'
+```
+
+Correlacione o início e a conclusão do disparo com um refresh bem-sucedido em seguida. O aceite do pedido pelo agendador não basta para demonstrar a publicação. Confira ainda o resultado de `python3 ~/click_icp_89.py status`. Não é necessário reinstalar o job.
+
 ## Pausar
 
 Encerrar os testes no painel e remover apenas a variável do ensaio:

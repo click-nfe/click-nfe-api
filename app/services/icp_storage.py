@@ -1,7 +1,10 @@
 """One generation per release. The API only reads; the scheduled job is the writer."""
+import base64
 from threading import Lock
 from time import monotonic
 
+from cryptography.hazmat.primitives.serialization import Encoding
+from cryptography.x509.oid import NameOID
 from google.cloud import storage
 from google.cloud.storage.retry import DEFAULT_RETRY
 
@@ -50,20 +53,50 @@ def publish(bucket, candidate):
     return int(blob.generation), True
 
 
+def _authority_name(ca):
+    names = ca.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+    return names[0].value if names else ca.subject.rfc4514_string()
+
+
+def _current(app):
+    cached = app.extensions.get("click_icp")
+    if cached:
+        source, deadline, verifier, details = cached
+        if (source == app.config.get("NFE_SIGN_LINK_TRUST_BUCKET") and
+                monotonic() < deadline and now() < verifier.expires):
+            return verifier, details
+    return None
+
+
+def public_summary(app):
+    """After trust_ready(), only expose the issuing CA and public list dates, never serials."""
+    with _lock:
+        snapshot = _current(app)
+        return snapshot[1] if snapshot else None
+
+
 def managed_verifier(app):
     # Public files only. Cache the parsed OpenSSL store per Flask worker, never an A1.
     with _lock:
         name = app.config.get("NFE_SIGN_LINK_TRUST_BUCKET")
         if app.config.get("NFE_SIGN_LINK_TRUST_DIR") or name == app.config.get("NFE_CERTIFICATE_BUCKET"):
             raise InvalidTrust("Origens de confiança conflitantes")
-        cached = app.extensions.get("click_icp")
+        cached = _current(app)
         if cached:
-            source, deadline, verifier = cached
-            if source == name and monotonic() < deadline and now() < verifier.expires:
-                return verifier
-        _, bundle = read_current(bucket_for(app.config))
+            return cached[0]
+        generation, bundle = read_current(bucket_for(app.config))
         if bundle is None:
             raise InvalidTrust("Conjunto ICP ainda não publicado")
         verifier = bundle.verifier()
-        app.extensions["click_icp"] = (name, monotonic() + 60, verifier)
+        details = {
+            "generation": str(generation),
+            "expires_at": verifier.expires.isoformat(),
+            "issuer_der": base64.b64encode(verifier.issuer.public_bytes(Encoding.DER)).decode("ascii"),
+            "lists": [
+                {"name": _authority_name(ca), "issued_at": crl.last_update_utc.isoformat(),
+                 "next_update": crl.next_update_utc.isoformat(), "records": len(crl)}
+                for ca, crl in zip(bundle.authorities, bundle.crls, strict=True)
+            ],
+        }
+        app.extensions["click_icp"] = (name, monotonic() + 60, verifier, details)
         return verifier
