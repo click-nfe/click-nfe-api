@@ -39,6 +39,15 @@ gcloud logging read '(resource.type="cloud_scheduler_job" AND resource.labels.jo
 
 Correlacione o início e a conclusão do disparo com um refresh bem-sucedido em seguida. O aceite do pedido pelo agendador não basta para demonstrar a publicação. Confira ainda o resultado de `python3 ~/click_icp_89.py status`. Não é necessário reinstalar o job.
 
+## Consultar clientes com certificado cadastrado
+
+Em **Configurações → Assinatura por link → Consultar clientes**, o administrador da organização de teste vê os clientes ativos com cadastro de certificado de produção. A consulta é manual e não é repetida a cada atualização do convite. Publicar a API antes do painel; esta consulta não requer nova migração, IAM, variável ou mudança no agendador.
+
+- A API escolhe o certificado ativo ou, na falta dele, informa o estado do cadastro mais recente. Procura o último XML assinado vinculado ao certificado, cliente e organização. Só reconhece a emissora se o certificado público do XML tiver exatamente a impressão SHA-256 cadastrada. Não lê o cofre do A1. O painel recebe nome, CNPJ, emissora, validade e resultado, sem XML ou impressões digitais.
+- **Compatível com o teste** exige a mesma validação do A1 do ensaio, incluindo o CNPJ exato, a política A1, a cadeia e as listas de revogação. A consulta não prova posse da chave. A assinatura pelo titular é validada novamente.
+- **Sem XML correspondente** não exclui o cliente. Pode ser um certificado novo ou uma empresa sem emissão anterior. Conferir a cópia pública conforme a seção anterior. **Outra certificadora** indica o nome declarado no certificado, sem validar essa outra cadeia. Para priorizar uma ampliação, anotar só os nomes das emissoras e as quantidades. Se as listas estiverem indisponíveis, corrigir a leitura e repetir a consulta.
+- **Usar este CNPJ** apenas preenche o formulário de teste quando não há convite pendente ou concluído. O convite só é criado no botão **Gerar convite com A1**.
+
 ## Ensaio com o A1 real do cliente
 
 Se a demonstração já está ativa, basta publicar a migração e a API antes do painel. Não reinstalar o agendador. Manter desativadas as duas opções de produção por link. Não é necessário o certificado do transmissor. O teste não consulta nem transmite à SEFAZ, mesmo em homologação.

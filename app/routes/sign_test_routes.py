@@ -9,6 +9,7 @@ from app.services import nfe_sign_links as links, sign_test as lab
 from app.services.icp_storage import public_summary
 from app.services.nfe_danfe_preview import render_danfe_preview
 from app.services.nfe_xsd_validator import NfeXsdConfigurationError
+from app.services.sign_test_candidates import inventory
 
 sign_test_bp = Blueprint("sign_test", __name__, url_prefix="/sign-test")
 sign_test_bp.after_request(no_store)
@@ -16,6 +17,14 @@ sign_test_bp.after_request(no_store)
 
 def file(content, name, mime="application/xml"):
     return Response(content, mimetype=mime, headers={"Content-Disposition": "attachment; filename=" + name})
+
+
+@sign_test_bp.get("/candidates")
+@admin_required
+def candidates():
+    if not lab.allowed(g.current_user):
+        return jsonify(message="Consulta indisponível."), 403
+    return jsonify(inventory(g.current_user.organization_id))
 
 
 @sign_test_bp.route("/manage", methods=["GET", "POST"])
@@ -28,7 +37,7 @@ def manage():
     if request.method == "GET":
         row = lab.state(query.first())
         ready = lab.icp_available()
-        return jsonify(enabled=True, invite=row, icp_ready=ready, supports_a1_test=True,
+        return jsonify(enabled=True, invite=row, icp_ready=ready, supports_a1_test=True, supports_candidates=True,
                        icp=public_summary(current_app) if ready else None)
     try:
         data = body()
