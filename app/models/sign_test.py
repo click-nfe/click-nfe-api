@@ -1,5 +1,5 @@
 """One disposable practice invitation per administrator; no fiscal foreign keys."""
-from sqlalchemy import Column, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import CheckConstraint, Column, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.dialects.postgresql import UUID
 
 from app.extensions import Base
@@ -18,3 +18,8 @@ class SignTest(Base):
     failures = Column(Integer, nullable=False)
     signed_at = Column(DateTime)
     signed_xml = Column(Text)
+    # NULL is the original, self-signed demonstration. Never retain a pilot certificate.
+    pilot_cnpj = Column(String(14))
+    __table_args__ = (
+        CheckConstraint("pilot_cnpj IS NULL OR signed_xml IS NULL", name="ck_sign_tests_a1_ephemeral"),
+    )
