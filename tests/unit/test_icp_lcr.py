@@ -76,7 +76,8 @@ def pki():
     profile = tuple(trust.Authority(str(i), c.fingerprint(hashes.SHA256()).hex(),
                                     f"https://test.invalid/cert/{i}", f"https://test.invalid/crl/{i}")
                     for i, c in enumerate(bundle.authorities))
-    return SimpleNamespace(crl=crl, cert=certs[-1], bundle=bundle, profile=profile, instant=instant)
+    return SimpleNamespace(crl=crl, cert=certs[-1], bundle=bundle, profile=profile, instant=instant,
+                           issuer_key=keys[2])
 
 
 @pytest.fixture

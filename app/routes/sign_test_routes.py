@@ -28,19 +28,25 @@ def manage():
     if request.method == "GET":
         row = lab.state(query.first())
         ready = lab.icp_available()
-        return jsonify(enabled=True, invite=row, icp_ready=ready,
+        return jsonify(enabled=True, invite=row, icp_ready=ready, supports_a1_test=True,
                        icp=public_summary(current_app) if ready else None)
     try:
         data = body()
         row = query.with_for_update().first()
-        if set(data) != {"action", "id"} or data["id"] != (str(row.invite_id) if row else None):
+        a1 = data.get("action") == "create_a1"
+        fields = {"action", "id", "cnpj"} if a1 else {"action", "id"}
+        if set(data) != fields or data["id"] != (str(row.invite_id) if row else None):
             raise ValueError("O ensaio mudou. Atualize a página antes de continuar.")
-        if data["action"] == "create" and not (row and row.signed_at):
+        if a1 and not (row and row.signed_at):
+            if not isinstance(data["cnpj"], str):
+                raise ValueError("Informe o CNPJ do piloto.")
+            result = lab.issue(user, row, pilot_cnpj=data["cnpj"])
+        elif data["action"] == "create" and not (row and row.signed_at):
             result = lab.issue(user, row)
         elif row and (data["action"] == "clear" or (data["action"] == "revoke" and not row.signed_at)):
             db.session.delete(row)
             result = {"invite": None}
-        elif row and data["action"] == "download" and row.signed_at and row.signed_xml:
+        elif row and not row.pilot_cnpj and data["action"] == "download" and row.signed_at and row.signed_xml:
             return file(row.signed_xml, "Teste-Click-assinado.xml")
         else:
             raise ValueError("Ação indisponível para esse ensaio.")
@@ -63,8 +69,11 @@ def visitor(action):
             raise ValueError("Campos inválidos.")
         row, xml = lab.authorize(data)
         if action == "review":
+            if row.pilot_cnpj and not lab.icp_available():
+                raise ValueError("Listas da ICP-Brasil indisponíveis. Aguarde a atualização.")
             _, canonical = links.signing_input(xml)
-            return jsonify(canonical=canonical.decode(), key=lab.KEY, version=1,
+            return jsonify(canonical=canonical.decode(), key=xml.access_key, version=1,
+                           mode="a1" if row.pilot_cnpj else "demo",
                            expires_at=row.expires_at.isoformat()+"Z")
         if action == "preview":
             return file(render_danfe_preview(xml.xml_content, rehearsal=True), "Teste-DANFE.pdf", "application/pdf")
